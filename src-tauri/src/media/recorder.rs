@@ -1877,8 +1877,8 @@ mod win {
             attrs
                 .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
                 .map_err(hr)?;
-            // We are writing already-encoded samples; throttling would only add
-            // latency to the Alt+C path.
+            // Loopback can stop producing AAC during silence. A throttled MP4 sink
+            // can block on the missing track before we can submit its next packet.
             let _ = attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1);
             let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 0);
             let _ = attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
@@ -1952,16 +1952,26 @@ mod win {
             writer.BeginWriting().map_err(hr)?;
 
             let base_pts = video.first().map(|p| p.pts_hns).unwrap_or(0);
+            let write_audio = |stream, pkt: &EncodedPacket| -> RResult<()> {
+                let t = (pkt.pts_hns - base_pts).max(0);
+                let sample = make_sample(&pkt.data, t, pkt.duration_hns, true)?;
+                writer.WriteSample(stream, &sample).map_err(hr)
+            };
+            // Submit in timeline order so the MP4 sink can flush both tracks
+            // progressively, even when saving a full three-minute replay.
+            let mut audio = audio.iter().peekable();
             for pkt in video {
+                if let Some(stream) = astream {
+                    while let Some(pkt) = audio.next_if(|a| a.pts_hns <= pkt.pts_hns) {
+                        write_audio(stream, pkt)?;
+                    }
+                }
                 let sample = make_sample(&pkt.data, pkt.pts_hns - base_pts, pkt.duration_hns, pkt.keyframe)?;
                 writer.WriteSample(vstream, &sample).map_err(hr)?;
             }
-            if let Some(s) = astream {
+            if let Some(stream) = astream {
                 for pkt in audio {
-                    // Clamp negative rebased stamps: WriteSample rejects them.
-                    let t = (pkt.pts_hns - base_pts).max(0);
-                    let sample = make_sample(&pkt.data, t, pkt.duration_hns, true)?;
-                    writer.WriteSample(s, &sample).map_err(hr)?;
+                    write_audio(stream, pkt)?;
                 }
             }
 
