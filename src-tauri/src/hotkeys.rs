@@ -124,10 +124,8 @@ pub fn trigger_save(app: AppHandle) {
         let flush_lock = Arc::clone(&state.flush_lock);
         let engine = Arc::clone(&state.engine);
         if !engine.is_running() {
-            let _ = app.emit(
-                EVT_ERROR,
-                "Buffer is not armed — press ARM BUFFER (or Alt+Shift+C) first.",
-            );
+            let shortcut = state.settings.read().hotkey_toggle.clone();
+            report_save_error(&app, format!("Buffer is not armed. Press {shortcut} to start recording."));
             return;
         }
 
@@ -135,7 +133,7 @@ pub fn trigger_save(app: AppHandle) {
 
         // Per-game organisation (same rule as the UI save path).
         let game_folder = crate::commands::resolve_game_folder(&state, None);
-        state.engine.set_output_subfolder(game_folder.clone());
+        let subfolder = game_folder.clone();
 
         // The foreground is sampled inside the same blocking task so a hung
         // foreground window cannot stall the async runtime. The privacy check
@@ -175,6 +173,7 @@ pub fn trigger_save(app: AppHandle) {
                     ));
                 }
             }
+            engine.set_output_subfolder(subfolder);
             engine
                 .flush_to_disk(None)
                 .map(|w| (w, focused))
@@ -185,89 +184,30 @@ pub fn trigger_save(app: AppHandle) {
         match result {
             Ok(Ok((write, focused))) => {
                 log::debug!("[clipflow] replay saved: {}", write.file_name);
-                let path = std::path::PathBuf::from(&write.path);
-                let thumbnail = crate::media::library::extract_thumbnail(
-                    &path,
-                    (write.duration_seconds * 0.35).clamp(0.2, 6.0),
+                let safe_to_raise = focused.is_some_and(|game| {
+                    let exe = game.exe.to_ascii_lowercase();
+                    crate::commands::is_desktop(&exe)
+                });
+                crate::commands::finish_clip_save(
+                    &app, &state, write, game_folder, "hotkey", open_trimmer && safe_to_raise,
                 )
-                .ok();
-
-                let clip = crate::media::library::ClipMetadata {
-                    id: format!(
-                        "{}-{}",
-                        write.file_name,
-                        chrono::Utc::now().timestamp_millis()
-                    ),
-                    path: write.path.clone(),
-                    file_name: write.file_name.clone(),
-                    title: write.file_name.trim_end_matches(".mp4").replace('_', " "),
-                    duration_seconds: write.duration_seconds,
-                    size_bytes: write.size_bytes,
-                    created_unix_ms: chrono::Utc::now().timestamp_millis(),
-                    width: write.width,
-                    height: write.height,
-                    fps: write.fps,
-                    has_audio: write.has_audio,
-                    game: game_folder,
-                    thumbnail,
-                    favorite: false,
-                    tags: Vec::new(),
-                };
-
-                // Never steal focus from a fullscreen game. Raising the deck
-                // mid-match minimises/pauses exclusive-fullscreen games, which
-                // is exactly what the user reported. Only raise ClipFlow when
-                // the foreground is *explicitly* known to be our own window or
-                // the desktop; when a game has focus — or the query fails and
-                // we cannot tell (conservative default) — confirm the save
-                // with a native Windows toast instead, because toasts do not
-                // steal focus.
-                let focused_exe = focused
-                    .map(|g| g.exe.to_ascii_lowercase())
-                    .unwrap_or_default();
-                let safe_to_raise =
-                    focused_exe.starts_with("clipflow") || focused_exe.starts_with("explorer");
-                let raise_deck = open_trimmer && safe_to_raise;
-
-                if open_trimmer && !safe_to_raise {
-                    use tauri_plugin_notification::NotificationExt;
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title("Clip saved")
-                        .body(format!(
-                            "{} · {:.0} ms",
-                            write.file_name, write.flush_ms
-                        ))
-                        .show();
-                }
-
-                let _ = app.emit(
-                    crate::commands::EVT_CLIP_SAVED,
-                    crate::commands::ClipSavedPayload {
-                        clip,
-                        flush_ms: write.flush_ms,
-                        triggered_by: "hotkey".into(),
-                        open_trimmer: raise_deck,
-                    },
-                );
-
-                if raise_deck {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
-                }
+                .await;
             }
             Ok(Err((e, _))) => {
-                let _ = app.emit(EVT_ERROR, e.to_string());
+                report_save_error(&app, e.to_string());
             }
             Err(e) => {
-                let _ = app.emit(EVT_ERROR, format!("flush task failed: {e}"));
+                report_save_error(&app, format!("flush task failed: {e}"));
             }
         }
     });
+}
+
+pub(crate) fn report_save_error(app: &AppHandle, message: String) {
+    if !crate::notifications::studio_focused(app) {
+        crate::notifications::show(app, "Clip could not be saved", message.clone(), false);
+    }
+    let _ = app.emit(EVT_ERROR, message);
 }
 
 pub fn trigger_toggle(app: AppHandle) {

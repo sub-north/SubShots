@@ -110,6 +110,12 @@ export interface GifExportResult {
   elapsed_ms: number;
 }
 
+export interface SaveSession {
+  saves: number;
+  bytes: number;
+  flushHistory: number[];
+}
+
 export interface ClipSavedPayload {
   clip: ClipMetadata;
   flushMs: number;
@@ -121,6 +127,8 @@ export interface ClipSavedPayload {
    * the user's `openTrimmerAfterSave` setting (browser sim).
    */
   openTrimmer?: boolean;
+  playSaveSound?: boolean;
+  session?: SaveSession;
 }
 
 export interface MonitorInfo {
@@ -225,6 +233,12 @@ export interface UpdateProgress {
   phase: "PENDING" | "DOWNLOADING" | "INSTALLING";
   downloaded: number;
   total: number;
+}
+export interface UpdateStatus {
+  revision: number;
+  progress: UpdateProgress | null;
+  message: string | null;
+  failed: boolean;
 }
 
 export const VENDOR_LABEL: Record<EncoderVendor, string> = {

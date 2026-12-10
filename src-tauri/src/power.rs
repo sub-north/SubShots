@@ -22,6 +22,13 @@ pub struct PowerState {
     pub total_ram_bytes: u64,
 }
 
+impl PowerState {
+    pub fn under_pressure(&self, battery_threshold: u32, free_ram_gib: u32) -> bool {
+        (self.on_battery && u32::from(self.battery_percent) <= battery_threshold)
+            || self.available_ram_bytes < (u64::from(free_ram_gib) << 30)
+    }
+}
+
 pub fn read_power_state() -> Result<PowerState, String> {
     #[cfg(all(windows, not(feature = "headless-sim")))]
     {

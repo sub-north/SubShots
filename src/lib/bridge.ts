@@ -19,8 +19,10 @@ import type {
   MonitorInfo,
   PowerState,
   ProfileMapEntry,
+  SaveSession,
   SplitResult,
   TrimResult,
+  UpdateStatus,
 } from "./types";
 
 type TauriGlobal = {
@@ -184,6 +186,10 @@ let browserSettings: AppSettings = { ...DEFAULT_SETTINGS };
 // ---------------------------------------------------------------------------
 
 export const clipflow = {
+  claimStudioStartup: () => isTauri() ? invoke<boolean>("claim_studio_startup") : Promise.resolve(true),
+  installLatestUpdate: () => invoke<void>("install_latest_update"),
+  updateStatus: () => invoke<UpdateStatus>("update_status"),
+  onUpdateStatus: (handler: Handler<UpdateStatus>) => listen("clipflow://update-status", handler),
   isTauri,
 
   async startBuffer(bufferSeconds: number, targetFps: number): Promise<EngineStats> {
@@ -715,6 +721,12 @@ export const clipflow = {
   },
 
   // ----------------------------------------------------------- listeners
+  activeProfileId() {
+    return isTauri() ? invoke<string | null>("active_profile_id") : Promise.resolve(null);
+  },
+  onAutoProfile(handler: Handler<[string, AppSettings]>) {
+    return listen("clipflow://auto-profile", handler);
+  },
   onStats(handler: Handler<EngineStats>) {
     if (isTauri()) return listen<EngineStats>(CHANNELS.stats, handler);
     const off = simEngine.onStats(handler);
@@ -722,6 +734,12 @@ export const clipflow = {
   },
   onClipSaved(handler: Handler<ClipSavedPayload>) {
     return listen<ClipSavedPayload>(CHANNELS.clipSaved, handler);
+  },
+  async takePendingHotkeyTrimmer(): Promise<ClipSavedPayload | null> {
+    return isTauri() ? invoke<ClipSavedPayload | null>("take_pending_hotkey_trimmer") : null;
+  },
+  async getSaveSession(): Promise<SaveSession | null> {
+    return isTauri() ? invoke<SaveSession>("get_save_session") : null;
   },
   onError(handler: Handler<string>) {
     return listen<string>(CHANNELS.error, handler);

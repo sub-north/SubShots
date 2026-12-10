@@ -28,7 +28,7 @@ interface Props {
   native: boolean;
 }
 
-const BUFFER_PRESETS = [15, 30, 60, 120, 300];
+const BUFFER_PRESETS = [15, 30, 60, 120, 180, 300];
 const FPS_PRESETS = [30, 60, 120, 144];
 const CLEANUP_PRESETS = [
   { days: 0, label: "OFF" },
@@ -521,6 +521,7 @@ export default function SettingsPanel({
         <Row label="Check for updates" hint="Fetches the newest GitHub release and installs it automatically — signed updates, still no background updater.">
           <button
             onClick={onCheckForUpdates}
+            disabled={!!updateProgress}
             className="rounded-lg border border-cyan-300/40 bg-cyan-400/10 px-3 py-1.5 font-mono text-[11px] tracking-[0.14em] text-cyan-100 transition hover:bg-cyan-400/20"
           >
             CHECK UPDATE

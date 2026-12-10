@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useCaptureDraft, useRestoredDraft } from "../lib/studioDraft";
 import type {
   AppSettings,
   CaptureProfile,
@@ -109,11 +110,14 @@ function ProfileEditor({
   onSave: (p: CaptureProfile) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState(profile.name);
-  const [bufferSeconds, setBufferSeconds] = useState(profile.bufferSeconds || 60);
-  const [targetFps, setTargetFps] = useState(profile.targetFps || 60);
-  const [bitrateKbps, setBitrateKbps] = useState(profile.bitrateKbps || 12_000);
-  const [codec, setCodec] = useState<"h264" | "hevc">(profile.codec || "h264");
+  const key = `profile:${profile.id}`;
+  const previous = useRestoredDraft<CaptureProfile>(key) ?? profile;
+  const [name, setName] = useState(previous.name);
+  const [bufferSeconds, setBufferSeconds] = useState(previous.bufferSeconds || 60);
+  const [targetFps, setTargetFps] = useState(previous.targetFps || 60);
+  const [bitrateKbps, setBitrateKbps] = useState(previous.bitrateKbps || 12_000);
+  const [codec, setCodec] = useState<"h264" | "hevc">(previous.codec || "h264");
+  useCaptureDraft(key, () => ({ id: profile.id, name, bufferSeconds, targetFps, bitrateKbps, codec }));
 
   const save = () => {
     const trimmed = name.trim();
@@ -157,7 +161,7 @@ function ProfileEditor({
             onChange={(e) => setBufferSeconds(Number(e.target.value))}
             className={selectCls}
           >
-            {[15, 30, 60, 120, 300].map((s) => (
+            {[15, 30, 60, 120, 180, 300].map((s) => (
               <option key={s} value={s} className="bg-[#0a0d1a]">
                 {s >= 60 ? `${s / 60}m` : `${s}s`}
               </option>
@@ -238,8 +242,10 @@ function MapRow({
   onChange: (index: number, patch: Partial<ProfileMapEntry>) => void;
   onRemove: (index: number) => void;
 }) {
-  const [draft, setDraft] = useState(entry.exeName);
-  useEffect(() => setDraft(entry.exeName), [entry.exeName]);
+  const key = `mapping:${index}:${entry.exeName}`;
+  const previous = useRestoredDraft<string>(key);
+  const [draft, setDraft] = useState(previous ?? entry.exeName);
+  useCaptureDraft(key, () => draft);
 
   const commitExe = () => {
     const exe = draft.trim().toLowerCase();
@@ -298,7 +304,9 @@ export default function ProfilesPanel({
   onSetProfileMap,
   onRefreshForeground,
 }: Props) {
-  const [editing, setEditing] = useState<CaptureProfile | null>(null);
+  const previous = useRestoredDraft<CaptureProfile | null>("editing");
+  const [editing, setEditing] = useState<CaptureProfile | null>(previous ?? null);
+  useCaptureDraft("editing", () => editing);
 
   const commitMap = (index: number, patch: Partial<ProfileMapEntry>) => {
     const map = settings.profileMap.map((m, i) => (i === index ? { ...m, ...patch } : m));
@@ -368,6 +376,7 @@ export default function ProfilesPanel({
 
       {editing && (
         <ProfileEditor
+          key={editing.id}
           profile={editing}
           onSave={async (p) => {
             const ok = await onSaveProfile(p);

@@ -228,15 +228,29 @@ impl Settings {
     /// RecorderConfig for a specific profile (used at launch when the
     /// auto-switch profile should be armed from the very first frame).
     pub fn to_profile_config(&self, profile: &CaptureProfile) -> RecorderConfig {
-        let mut cfg = self.to_recorder_config();
+        let mut cfg = self.base_recorder_config();
         cfg.buffer_seconds = profile.buffer_seconds.clamp(5, 600);
         cfg.target_fps = profile.target_fps.clamp(24, 240);
         cfg.bitrate_kbps = profile.bitrate_kbps.clamp(1_000, 150_000);
         cfg.codec = profile.codec;
-        cfg
+        self.apply_startup_eco(cfg)
     }
 
     pub fn to_recorder_config(&self) -> RecorderConfig {
+        self.apply_startup_eco(self.base_recorder_config())
+    }
+
+    fn apply_startup_eco(&self, mut cfg: RecorderConfig) -> RecorderConfig {
+        if self.adaptive_eco && crate::power::read_power_state().is_ok_and(|p|
+            p.under_pressure(self.eco_battery_threshold_pct, self.eco_ram_free_gbs))
+        {
+            cfg.buffer_seconds = cfg.buffer_seconds.min(30);
+            cfg.target_fps = cfg.target_fps.min(30);
+        }
+        cfg
+    }
+
+    fn base_recorder_config(&self) -> RecorderConfig {
         RecorderConfig {
             buffer_seconds: self.buffer_seconds.clamp(5, 600),
             target_fps: self.target_fps.clamp(24, 240),

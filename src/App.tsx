@@ -8,8 +8,7 @@ import SettingsPanel from "./components/SettingsPanel";
 import StatsPanel from "./components/StatsPanel";
 import TitleBar from "./components/TitleBar";
 import { open } from "@tauri-apps/plugin-dialog";
-import { relaunch } from "@tauri-apps/plugin-process";
-import { check, type DownloadEvent } from "@tauri-apps/plugin-updater";
+import { check } from "@tauri-apps/plugin-updater";
 import { DEFAULT_SETTINGS, clipflow } from "./lib/bridge";
 import { formatBytes, formatDuration } from "./lib/format";
 import { loadGalleryState, saveGalleryState, type SortKey } from "./lib/galleryState";
@@ -17,6 +16,7 @@ import { PrivacyGateHysteresis, shouldGateForForeground } from "./lib/privacyGat
 import { decideEco, EcoHysteresis } from "./lib/powerPolicy";
 import { EMPTY_SELECTION, selectionCount, selectionReducer } from "./lib/selection";
 import { playSaveSound } from "./lib/sound";
+import { useCaptureDraft, useRestoredDraft } from "./lib/studioDraft";
 import type {
   AppSettings,
   CaptureProfile,
@@ -27,7 +27,9 @@ import type {
   MonitorInfo,
   PowerState,
   ProfileMapEntry,
+  SaveSession,
   UpdateProgress,
+  UpdateStatus,
 } from "./lib/types";
 import { cn } from "./utils/cn";
 
@@ -99,6 +101,18 @@ interface Toast {
   body?: string;
 }
 
+interface StudioDraft {
+  tab: "pipeline" | "profiles" | "stats" | "settings";
+  activeClip: ClipMetadata | null;
+  activeFlushMs?: number;
+  selection: typeof EMPTY_SELECTION;
+  selectMode: boolean;
+  tagAction: "add" | "remove" | null;
+  tagInput: string;
+  visibleCount: number;
+  scrollTop: number;
+}
+
 const TONE_STYLES: Record<ToastTone, string> = {
   ok: "border-lime-400/40 bg-lime-400/10 text-lime-100",
   warn: "border-amber-400/40 bg-amber-400/10 text-amber-100",
@@ -110,19 +124,19 @@ export default function App() {
   if (IS_HUD) {
     return <HudOverlay />;
   }
+  const previous = useRestoredDraft<StudioDraft>("studio");
   const [stats, setStats] = useState<EngineStats>(IDLE_STATS);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [clips, setClips] = useState<ClipMetadata[]>([]);
   const [loadingClips, setLoadingClips] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<"pipeline" | "profiles" | "stats" | "settings">("pipeline");
-  const [activeClip, setActiveClip] = useState<ClipMetadata | null>(null);
-  const [activeFlushMs, setActiveFlushMs] = useState<number | undefined>(undefined);
+  const [tab, setTab] = useState<StudioDraft["tab"]>(previous?.tab ?? "pipeline");
+  const [activeClip, setActiveClip] = useState<ClipMetadata | null>(previous?.activeClip ?? null);
+  const [activeFlushMs, setActiveFlushMs] = useState<number | undefined>(previous?.activeFlushMs);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [flushHistory, setFlushHistory] = useState<number[]>([]);
-  const [sessionSaves, setSessionSaves] = useState(0);
-  const [sessionBytes, setSessionBytes] = useState(0);
+  const [{ saves: sessionSaves, bytes: sessionBytes, flushHistory }, setSaveSession] =
+    useState<SaveSession>({ saves: 0, bytes: 0, flushHistory: [] });
   // Restore the last gallery view (filter / sort / compact) from localStorage.
   const [initialGallery] = useState(loadGalleryState);
   const [query, setQuery] = useState(initialGallery.query);
@@ -134,13 +148,13 @@ export default function App() {
   const [compact, setCompact] = useState(initialGallery.compact);
   // LOAD MORE pagination: only the first N filtered clips render; the button
   // reveals more. Resets to the first page whenever the filter set changes.
-  const [visibleCount, setVisibleCount] = useState(GALLERY_PAGE_SIZE);
+  const [visibleCount, setVisibleCount] = useState(previous?.visibleCount ?? GALLERY_PAGE_SIZE);
   // Multi-select (batch management): pure reducer, paths keyed by clip path.
-  const [selection, dispatchSelection] = useReducer(selectionReducer, EMPTY_SELECTION);
-  const [selectMode, setSelectMode] = useState(false);
+  const [selection, dispatchSelection] = useReducer(selectionReducer, previous?.selection ?? EMPTY_SELECTION);
+  const [selectMode, setSelectMode] = useState(previous?.selectMode ?? false);
   const [confirmDeleteSelection, setConfirmDeleteSelection] = useState(false);
-  const [tagAction, setTagAction] = useState<"add" | "remove" | null>(null);
-  const [tagInput, setTagInput] = useState("");
+  const [tagAction, setTagAction] = useState<StudioDraft["tagAction"]>(previous?.tagAction ?? null);
+  const [tagInput, setTagInput] = useState(previous?.tagInput ?? "");
   const [confirmClear, setConfirmClear] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const [foreground, setForeground] = useState<ForegroundGame | null>(null);
@@ -163,6 +177,17 @@ export default function App() {
   const native = clipflow.isTauri();
   const toastId = useRef(0);
   const mainRef = useRef<HTMLElement | null>(null);
+  const restoreScroll = useRef(previous?.scrollTop);
+  useCaptureDraft("studio", (): StudioDraft => ({
+    tab, activeClip: activeClip && { ...activeClip, thumbnail: null }, activeFlushMs,
+    selection, selectMode, tagAction, tagInput, visibleCount, scrollTop: mainRef.current?.scrollTop ?? 0,
+  }));
+  useEffect(() => {
+    if (!loadingClips && mainRef.current && restoreScroll.current !== undefined) {
+      mainRef.current.scrollTop = restoreScroll.current;
+      restoreScroll.current = undefined;
+    }
+  }, [loadingClips]);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   // Privacy-gate hysteresis lives in a pure, unit-tested state machine
@@ -205,12 +230,21 @@ export default function App() {
     window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4200);
   }, []);
 
+  const restoredClipPath = useRef(previous?.activeClip?.path);
   const refreshClips = useCallback(async () => {
     try {
       // Metadata only: the native probe cache makes this O(files) of stats;
       // thumbnails are decoded lazily per visible card (see GalleryGrid).
       const list = await clipflow.getClips(false);
       setClips(list);
+      // A file operation can finish after the previous window disappeared.
+      // Reconcile the restored editor with the first successful library scan.
+      const path = restoredClipPath.current;
+      if (path) {
+        restoredClipPath.current = undefined;
+        const current = list.find((clip) => clip.path === path) ?? null;
+        setActiveClip((opened) => opened?.path === path ? current : opened);
+      }
     } catch (e) {
       pushToast("err", "Could not read clips folder", String(e));
     } finally {
@@ -227,24 +261,29 @@ export default function App() {
       // React has not re-rendered yet.
       let loaded: AppSettings | null = null;
       try {
-        const [s, st, mons] = await Promise.all([
+        const [s, st, mons, profileId] = await Promise.all([
           clipflow.getSettings(),
           clipflow.getStats(),
           clipflow.getMonitors(),
+          clipflow.activeProfileId(),
         ]);
         if (cancelled) return;
         loaded = s;
         setSettings(s);
+        setActiveProfileId(profileId);
         setStats(st);
         setMonitors(mons);
       } catch {
         /* keep defaults */
       }
 
+      // These launch tasks run once per process, even if Studio is recreated.
+      if (cancelled) return;
+      const firstStudio = await clipflow.claimStudioStartup();
       // Auto-cleanup: delete clips older than the configured age (0 = off).
       try {
         const days = loaded?.autoCleanupDays ?? 0;
-        if (days > 0) {
+        if (firstStudio && days > 0) {
           const deleted = await clipflow.cleanupOldClips(days);
           if (deleted > 0) {
             pushToast(
@@ -261,7 +300,7 @@ export default function App() {
 
       // Silent auto-update probe (native only): no toast unless a newer
       // GitHub release actually exists. Never blocks startup.
-      if (clipflow.isTauri()) {
+      if (firstStudio && clipflow.isTauri()) {
         try {
           const update = await check();
           if (update && !cancelled) {
@@ -306,34 +345,73 @@ export default function App() {
       });
     };
 
+    attach(clipflow.onAutoProfile(([id, next]) => {
+      setSettings(next);
+      setActiveProfileId(id);
+      pushToast("info", `${next.profiles.find((p) => p.id === id)?.name ?? id} profile active`);
+    }));
     attach(Promise.resolve(clipflow.onStats((s) => setStats(s))));
     attach(Promise.resolve(clipflow.onBufferState((s) => setStats(s))));
-    attach(
-      Promise.resolve(
-        clipflow.onClipSaved((payload: ClipSavedPayload) => {
-          setClips((prev) => [payload.clip, ...prev.filter((c) => c.path !== payload.clip.path)]);
-          setFlushHistory((h) => [...h.slice(-19), payload.flushMs]);
-          setSessionSaves((n) => n + 1);
-          setSessionBytes((b) => b + payload.clip.size_bytes);
-          if (settingsRef.current.playSaveSound) playSaveSound();
-          pushToast(
-            "ok",
-            `Clip saved in ${payload.flushMs.toFixed(1)} ms`,
-            `${payload.clip.file_name} · ${formatDuration(payload.clip.duration_seconds)} · ${formatBytes(
-              payload.clip.size_bytes,
-            )}`,
-          );
-          // The Rust side decides: hotkey saves while a game has focus do NOT
-          // raise the deck (that would steal focus and minimise the game), so
-          // the trimmer must stay closed then. Browser sim falls back to the
-          // setting.
-          if (payload.openTrimmer ?? settingsRef.current.openTrimmerAfterSave) {
-            setActiveClip(payload.clip);
-            setActiveFlushMs(payload.flushMs);
-          }
-        }),
-      ),
-    );
+    if (clipflow.isTauri()) {
+      let revision = -1;
+      const applyUpdate = (status: UpdateStatus, announce: boolean) => {
+        if (disposed || status.revision <= revision) return;
+        revision = status.revision;
+        setUpdateProgress(status.progress);
+        if (announce && status.message) {
+          pushToast(status.failed ? "err" : "ok", status.failed ? "Update check failed" : "Up to date", status.message);
+        }
+      };
+      const subscribed = clipflow.onUpdateStatus((status) => applyUpdate(status, true));
+      attach(subscribed);
+      void subscribed.then(() => clipflow.updateStatus()).then((status) => applyUpdate(status, false));
+    }
+    const mergeSession = (snapshot: SaveSession) => {
+      setSaveSession((current) => snapshot.saves > current.saves ? snapshot : current);
+    };
+    const clipSaved = (payload: ClipSavedPayload) => {
+      setClips((prev) => [payload.clip, ...prev.filter((c) => c.path !== payload.clip.path)]);
+      if (payload.session) {
+        mergeSession(payload.session);
+      } else {
+        setSaveSession((s) => ({
+          saves: s.saves + 1, bytes: s.bytes + payload.clip.size_bytes,
+          flushHistory: [...s.flushHistory.slice(-19), payload.flushMs],
+        }));
+      }
+      if (payload.playSaveSound ?? settingsRef.current.playSaveSound) playSaveSound();
+      pushToast(
+        "ok",
+        `Clip saved in ${payload.flushMs.toFixed(1)} ms`,
+        `${payload.clip.file_name} · ${formatDuration(payload.clip.duration_seconds)} · ${formatBytes(
+          payload.clip.size_bytes,
+        )}`,
+      );
+      if (payload.openTrimmer ?? settingsRef.current.openTrimmerAfterSave) {
+        setActiveClip(payload.clip);
+        setActiveFlushMs(payload.flushMs);
+      }
+    };
+    // A hotkey can create this window. Listen before draining the native
+    // handoff, so the same clip is delivered once across either startup order.
+    const drainTrimmer = async () => {
+      if (disposed) return;
+      const pending = await clipflow.takePendingHotkeyTrimmer();
+      if (pending && !disposed) clipSaved(pending);
+    };
+    const clipListener = clipflow.onClipSaved((payload) => {
+      if (payload.triggeredBy === "hotkey" && payload.openTrimmer && clipflow.isTauri()) {
+        void drainTrimmer();
+      } else {
+        clipSaved(payload);
+      }
+    });
+    attach(clipListener);
+    void clipListener.then(async () => {
+      if (disposed) return;
+      const [session] = await Promise.all([clipflow.getSaveSession(), drainTrimmer()]);
+      if (session && !disposed) mergeSession(session);
+    });
     attach(
       Promise.resolve(clipflow.onError((msg) => pushToast("err", "Engine error", String(msg)))),
     );
@@ -552,6 +630,7 @@ export default function App() {
         if (game && prev && game.exe === prev.exe && game.title === prev.title) return prev;
         return game;
       });
+      if (clipflow.isTauri()) return; // Native policy runs even after the studio closes.
       const exe = game?.exe ?? "";
 
       // Auto-save when the focused app leaves (game exit). Independent of
@@ -578,8 +657,10 @@ export default function App() {
           }
         }
       }
-      lastFocusedExe = exe;
-      focusedSince = Date.now();
+      if (lastFocusedExe !== exe) {
+        lastFocusedExe = exe;
+        focusedSince = Date.now();
+      }
 
       // Privacy mode: gate the engine only when the foreground is *positively*
       // our own deck or the desktop, so the ring is cleared and capture pauses
@@ -698,6 +779,7 @@ export default function App() {
           : { active: decision.active, reason: decision.reason },
       );
       const flip = ecoHysteresis.current!.tick(decision.active);
+      if (clipflow.isTauri()) return; // The native worker owns the live buffer.
       const target = decision.active ? decision.ecoBufferSeconds : s.bufferSeconds;
       if (ecoAppliedBuffer.current === target) {
         if (flip !== null) ecoHysteresis.current!.commit(flip);
@@ -735,44 +817,10 @@ export default function App() {
       await clipflow.openReleasesPage();
       return;
     }
-    setBusy(true);
-    setUpdateProgress({ phase: "PENDING", downloaded: 0, total: 0 });
     try {
-      const update = await check();
-      if (!update) {
-        setUpdateProgress(null);
-        pushToast("ok", "Up to date", `ClipFlow v${APP_VERSION} is the latest release.`);
-        return;
-      }
-      pushToast(
-        "info",
-        `Update v${update.version} available`,
-        "Downloading & installing — ClipFlow will restart.",
-      );
-      let downloaded = 0;
-      const onProgress = (p: DownloadEvent) => {
-        if (p.event === "Started") {
-          setUpdateProgress({ phase: "DOWNLOADING", downloaded: 0, total: p.data.contentLength ?? 0 });
-        } else if (p.event === "Progress") {
-          downloaded += p.data.chunkLength;
-          setUpdateProgress((prev) =>
-            prev
-              ? { ...prev, downloaded }
-              : { phase: "DOWNLOADING", downloaded, total: 0 },
-          );
-        } else if (p.event === "Finished") {
-          setUpdateProgress({ phase: "INSTALLING", downloaded: 0, total: 0 });
-        }
-      };
-      await update.downloadAndInstall(onProgress);
-      setUpdateProgress(null);
-      pushToast("ok", "Update installed", "Restarting ClipFlow…");
-      await relaunch();
+      await clipflow.installLatestUpdate();
     } catch (e) {
-      setUpdateProgress(null);
       pushToast("err", "Update check failed", String(e));
-    } finally {
-      setBusy(false);
     }
   }, [native, pushToast]);
 
@@ -1269,19 +1317,6 @@ export default function App() {
     }
   }, [stats.audio_error, settings.captureSystemAudio, settings.captureMicrophone, pushToast]);
 
-  // Keep the always-on-top HUD in sync with the setting. It stays up even
-  // while the buffer is disarmed — it doubles as a control panel (arm / save),
-  // so only the pill content follows the armed state, not the window itself.
-  const lastHudVisible = useRef<boolean | null>(null);
-  useEffect(() => {
-    if (!native) return;
-    const shouldShow = settings.hudEnabled;
-    if (lastHudVisible.current !== shouldShow) {
-      lastHudVisible.current = shouldShow;
-      void clipflow.setHudVisible(shouldShow);
-    }
-  }, [settings.hudEnabled, native]);
-
   const flushStats = useMemo(() => {
     const h = flushHistory;
     if (h.length === 0) return null;
@@ -1301,9 +1336,12 @@ export default function App() {
 
   // A different filter/sort produces a different result set — jump back to the
   // first page so the new list is explored from the top.
+  const pageFilters = JSON.stringify([query, gameFilter, sortKey, audioOnly, favOnly, tagFilter]);
+  const lastPageFilters = useRef(pageFilters);
   useEffect(() => {
-    setVisibleCount(GALLERY_PAGE_SIZE);
-  }, [query, gameFilter, sortKey, audioOnly, favOnly, tagFilter]);
+    if (lastPageFilters.current !== pageFilters) setVisibleCount(GALLERY_PAGE_SIZE);
+    lastPageFilters.current = pageFilters;
+  }, [pageFilters]);
 
   // Infinite scroll: a sentinel below the grid auto-loads the next page as it
   // nears the viewport bottom (480 px pre-load keeps scrolling smooth). The
@@ -1863,6 +1901,7 @@ export default function App() {
 
       {activeClip && (
         <ClipTrimmerModal
+          key={activeClip.path}
           clip={activeClip}
           flushMs={activeFlushMs}
           busy={busy}

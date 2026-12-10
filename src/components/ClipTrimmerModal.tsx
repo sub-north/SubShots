@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { assetUrl, clipflow } from "../lib/bridge";
+import { clipflow } from "../lib/bridge";
+import { useClipPreview } from "../lib/useClipPreview";
 import type { ClipMetadata } from "../lib/types";
 import { clamp, formatBytes, formatTimecode } from "../lib/format";
 import { cn } from "../utils/cn";
+import { useCaptureDraft, useRestoredDraft } from "../lib/studioDraft";
 
 type Thumb = "start" | "end" | "playhead" | null;
 
@@ -36,6 +38,20 @@ interface Props {
 
 const HANDLE_W = 14;
 
+interface TrimmerDraft {
+  start: number;
+  end: number;
+  playhead: number;
+  playing: boolean;
+  muted: boolean;
+  renaming: boolean;
+  nameDraft: string;
+  tagDraft: string;
+  gifOpen: boolean;
+  gifWidth: number;
+  gifFps: number;
+}
+
 export default function ClipTrimmerModal({
   clip,
   flushMs,
@@ -55,34 +71,30 @@ export default function ClipTrimmerModal({
 }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const key = `trim:${clip.path}`;
+  const previous = useRestoredDraft<TrimmerDraft>(key);
 
   const [duration, setDuration] = useState(Math.max(clip.duration_seconds, 0.1));
-  const [start, setStart] = useState(0);
-  const [end, setEnd] = useState(Math.max(clip.duration_seconds, 0.1));
-  const [playhead, setPlayhead] = useState(0);
+  const [start, setStart] = useState(previous?.start ?? 0);
+  const [end, setEnd] = useState(previous?.end ?? Math.max(clip.duration_seconds, 0.1));
+  const [playhead, setPlayhead] = useState(previous?.playhead ?? 0);
   const [playing, setPlaying] = useState(false);
   const [dragging, setDragging] = useState<Thumb>(null);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(previous?.muted ?? false);
   const [status, setStatus] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState(false);
-  const [nameDraft, setNameDraft] = useState(clip.file_name);
-  const [tagDraft, setTagDraft] = useState("");
-  const [gifOpen, setGifOpen] = useState(false);
-  const [gifWidth, setGifWidth] = useState(480);
-  const [gifFps, setGifFps] = useState(15);
+  const [renaming, setRenaming] = useState(previous?.renaming ?? false);
+  const [nameDraft, setNameDraft] = useState(previous?.nameDraft ?? clip.file_name);
+  const [tagDraft, setTagDraft] = useState(previous?.tagDraft ?? "");
+  const [gifOpen, setGifOpen] = useState(previous?.gifOpen ?? false);
+  const [gifWidth, setGifWidth] = useState(previous?.gifWidth ?? 480);
+  const [gifFps, setGifFps] = useState(previous?.gifFps ?? 15);
+  useCaptureDraft(key, (): TrimmerDraft => ({
+    start, end, playhead: videoRef.current?.currentTime ?? playhead, playing, muted,
+    renaming, nameDraft, tagDraft, gifOpen, gifWidth, gifFps,
+  }));
 
-  const src = clip.preview_url ?? assetUrl(clip.path);
+  const src = useClipPreview(clip);
   const hasVideo = src.length > 0;
-
-  // ------------------------------------------------------------- metadata
-  useEffect(() => {
-    setStart(0);
-    setEnd(Math.max(clip.duration_seconds, 0.1));
-    setPlayhead(0);
-    setDuration(Math.max(clip.duration_seconds, 0.1));
-    setNameDraft(clip.file_name);
-    setRenaming(false);
-  }, [clip.id, clip.duration_seconds, clip.file_name]);
 
   const commitRename = useCallback(() => {
     const next = nameDraft.trim();
@@ -109,7 +121,8 @@ export default function ClipTrimmerModal({
     const safe = Math.max(d, 0.1);
     setDuration(safe);
     setEnd((prev) => (prev <= 0.11 || prev > safe ? safe : prev));
-  }, [clip.duration_seconds]);
+    if (previous) v.currentTime = clamp(previous.playhead, 0, safe);
+  }, [clip.duration_seconds, previous]);
 
   // ------------------------------------------------------- playback loop
   useEffect(() => {
@@ -128,7 +141,7 @@ export default function ClipTrimmerModal({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [start, end]);
+  }, [start, end, src]);
 
   const seek = useCallback((t: number) => {
     const v = videoRef.current;
@@ -394,7 +407,7 @@ export default function ClipTrimmerModal({
               onClick={togglePlay}
               muted={muted}
               playsInline
-              autoPlay
+              autoPlay={previous?.playing ?? true}
               loop={false}
             />
           ) : (

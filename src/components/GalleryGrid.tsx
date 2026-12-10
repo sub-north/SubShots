@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { assetUrl, clipflow } from "../lib/bridge";
+import { clipflow } from "../lib/bridge";
+import { useClipPreview } from "../lib/useClipPreview";
 import type { ClipMetadata } from "../lib/types";
 import { formatBytes, formatDuration, formatRelativeTime } from "../lib/format";
 import { cn } from "../utils/cn";
@@ -113,7 +114,7 @@ const ClipCard = memo(function ClipCard({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [hovering, setHovering] = useState(false);
   const [thumb, setThumb] = useState(clip.thumbnail);
-  const src = clip.preview_url ?? assetUrl(clip.path);
+  const src = useClipPreview(clip, hovering);
 
   // Lazy thumbnail: the card only mounts when it is (near) visible thanks to
   // the virtualised grid, so requesting here means thumbnails decode on scroll
@@ -205,6 +206,7 @@ const ClipCard = memo(function ClipCard({
           <video
             ref={videoRef}
             src={src}
+            autoPlay={hovering}
             muted
             loop
             playsInline

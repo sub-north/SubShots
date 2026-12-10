@@ -23,10 +23,14 @@ use crate::settings::{CaptureProfile, ProfileMapEntry, Settings};
 pub struct AppState {
     pub engine: Arc<CaptureEngine>,
     pub settings: RwLock<Settings>,
+    pub active_profile: Mutex<Option<String>>,
     /// Favourites + custom tags, persisted to `clip_meta.json` in AppData.
     pub clip_meta: Mutex<ClipMetaStore>,
     /// Guards against two Alt+C flushes racing each other.
     pub flush_lock: Arc<parking_lot::Mutex<()>>,
+    /// A freshly created Studio can subscribe after a hotkey save completes.
+    pending_trimmer: Mutex<Option<ClipSavedPayload>>,
+    save_session: Mutex<SaveSession>,
 }
 
 impl AppState {
@@ -37,8 +41,11 @@ impl AppState {
         Self {
             engine: Arc::new(CaptureEngine::new()),
             settings: RwLock::new(settings),
+            active_profile: Mutex::new(None),
             clip_meta: Mutex::new(ClipMetaStore::load()),
             flush_lock: Arc::new(parking_lot::Mutex::new(())),
+            pending_trimmer: Mutex::new(None),
+            save_session: Mutex::new(SaveSession::default()),
         }
     }
 
@@ -63,6 +70,30 @@ pub const EVT_ERROR: &str = "clipflow://error";
 pub const EVT_HOTKEY: &str = "clipflow://hotkey";
 pub const EVT_BUFFER_STATE: &str = "clipflow://buffer-state";
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSession {
+    saves: u64,
+    bytes: u64,
+    flush_history: std::collections::VecDeque<f32>,
+}
+
+impl SaveSession {
+    fn record(&mut self, bytes: u64, flush_ms: f32) {
+        self.saves += 1;
+        self.bytes += bytes;
+        if self.flush_history.len() == 20 {
+            self.flush_history.pop_front();
+        }
+        self.flush_history.push_back(flush_ms);
+    }
+}
+
+#[tauri::command]
+pub fn get_save_session(state: State<'_, AppState>) -> SaveSession {
+    state.save_session.lock().clone()
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipSavedPayload {
@@ -74,6 +105,15 @@ pub struct ClipSavedPayload {
     /// would steal focus from a fullscreen-exclusive game).
     #[serde(default)]
     pub open_trimmer: bool,
+    /// The sound decision is captured even if a new Studio is still loading
+    /// its settings. The shell consumes it for background saves.
+    pub play_save_sound: bool,
+    pub session: SaveSession,
+}
+
+#[tauri::command]
+pub fn take_pending_hotkey_trimmer(state: State<'_, AppState>) -> Option<ClipSavedPayload> {
+    state.pending_trimmer.lock().take()
 }
 
 // ---------------------------------------------------------------------------
@@ -89,7 +129,7 @@ pub async fn start_replay_buffer(
     buffer_seconds: u32,
     target_fps: u32,
 ) -> Result<EngineStats, String> {
-    let mut cfg = {
+    let cfg = {
         let mut s = state.settings.write();
         s.buffer_seconds = buffer_seconds.clamp(5, 600);
         s.target_fps = target_fps.clamp(24, 240);
@@ -97,8 +137,6 @@ pub async fn start_replay_buffer(
         s.to_recorder_config()
     };
     std::fs::create_dir_all(&cfg.output_dir).map_err(|e| e.to_string())?;
-    cfg.buffer_seconds = buffer_seconds.clamp(5, 600);
-    cfg.target_fps = target_fps.clamp(24, 240);
 
     let engine = Arc::clone(&state.engine);
     let stats = tauri::async_runtime::spawn_blocking(move || engine.start(cfg))
@@ -199,10 +237,11 @@ pub fn resolve_game_folder(state: &AppState, game_override: Option<&str>) -> Opt
 /// Uses the title-less [`crate::foreground::foreground_exe`] so it is safe on
 /// the main thread (no blocking `GetWindowTextW`).
 pub fn privacy_should_gate() -> bool {
-    match crate::foreground::foreground_exe() {
-        Some(e) => e.starts_with("clipflow") || e.starts_with("explorer"),
-        None => false,
-    }
+    crate::foreground::foreground_exe().as_deref().is_some_and(is_desktop)
+}
+
+pub(crate) fn is_desktop(exe: &str) -> bool {
+    exe.starts_with("clipflow") || exe.starts_with("explorer")
 }
 
 /// When privacy mode is on and the foreground is positively the desktop or
@@ -247,20 +286,37 @@ pub async fn save_instant_replay(
     // Per-game organisation: route the flush into output_dir/<game>/. The
     // subfolder is recomputed on every save so it can never go stale.
     let game_folder = resolve_game_folder(&state, game_override.as_deref());
-    state.engine.set_output_subfolder(game_folder.clone());
-
     let engine = Arc::clone(&state.engine);
-    let with_thumb = true;
-
+    let flush_lock = Arc::clone(&state.flush_lock);
+    let subfolder = game_folder.clone();
     let result: ClipWriteResult = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = flush_lock.try_lock().ok_or("Save replay already in progress")?;
+        engine.set_output_subfolder(subfolder);
         engine.flush_to_disk(max_seconds).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("flush task panicked: {e}"))??;
 
-    let path = PathBuf::from(&result.path);
-    let thumbnail = if with_thumb {
-        library::extract_thumbnail(&path, (result.duration_seconds * 0.35).clamp(0.2, 6.0)).ok()
+    let triggered_by = triggered_by.as_deref().unwrap_or("ui");
+    let open_trimmer = triggered_by == "ui" && state.settings.read().open_trimmer_after_save;
+    Ok(finish_clip_save(&app, &state, result, game_folder, triggered_by, open_trimmer).await)
+}
+
+pub(crate) async fn finish_clip_save(
+    app: &AppHandle,
+    state: &AppState,
+    result: ClipWriteResult,
+    game_folder: Option<String>,
+    triggered_by: &str,
+    open_trimmer: bool,
+) -> ClipMetadata {
+    // A background save needs only its filename. The gallery loads missing
+    // thumbnails from the finalized MP4 when the user later opens it.
+    let thumbnail = if open_trimmer || crate::studio::is_open(app) {
+        let path = PathBuf::from(&result.path);
+        let seconds = (result.duration_seconds * 0.35).clamp(0.2, 6.0);
+        tauri::async_runtime::spawn_blocking(move || library::extract_thumbnail(&path, seconds).ok())
+            .await.ok().flatten()
     } else {
         None
     };
@@ -277,27 +333,52 @@ pub async fn save_instant_replay(
         height: result.height,
         fps: result.fps,
         has_audio: result.has_audio,
-        game: game_folder.clone(),
+        game: game_folder,
         thumbnail,
         favorite: false,
         tags: Vec::new(),
     };
 
-    // Auto-saves must never interrupt the user; only explicit UI saves open
-    // the trimmer afterwards.
-    let open_trimmer = match triggered_by.as_deref() {
-        None | Some("ui") => state.settings.read().open_trimmer_after_save,
-        _ => false,
+    // Saving and thumbnail extraction can outlast a foreground switch. Check
+    // again before raising a window so a returning game keeps its focus.
+    let open_trimmer = open_trimmer && match triggered_by {
+        "hotkey" => crate::foreground::foreground_exe().as_deref().is_some_and(is_desktop),
+        _ => crate::studio::is_open(app),
     };
-    let _ = app.emit(
-        EVT_CLIP_SAVED,
-        ClipSavedPayload {
-            clip: clip.clone(),
-            flush_ms: result.flush_ms,
-            triggered_by: triggered_by.unwrap_or_else(|| "ui".into()),
-            open_trimmer,
+    let mut payload = ClipSavedPayload {
+        clip: clip.clone(),
+        flush_ms: result.flush_ms,
+        triggered_by: triggered_by.into(),
+        open_trimmer,
+        play_save_sound: state.settings.read().play_save_sound,
+        session: {
+            let mut session = state.save_session.lock();
+            session.record(clip.size_bytes, result.flush_ms);
+            session.clone()
         },
-    );
+    };
+    if open_trimmer && triggered_by == "hotkey" {
+        *state.pending_trimmer.lock() = Some(payload.clone());
+        let handle = app.clone();
+        let opened = tauri::async_runtime::spawn_blocking(move || crate::studio::show(&handle)).await;
+        if !matches!(opened, Ok(Ok(()))) {
+            log::warn!("could not open the trimmer: {opened:?}");
+            let mut pending = state.pending_trimmer.lock();
+            if pending.as_ref().is_some_and(|p| p.clip.id == clip.id) {
+                pending.take();
+            }
+            payload.open_trimmer = false;
+        }
+    }
+    crate::notifications::remember_saved_clip(app, &clip.file_name);
+    if !payload.open_trimmer && !crate::notifications::studio_focused(app) {
+        crate::notifications::show(
+            app, "Clip saved", format!("{} · {:.1} s", clip.file_name, clip.duration_seconds),
+            payload.play_save_sound,
+        );
+        payload.play_save_sound = false;
+    }
+    let _ = app.emit(EVT_CLIP_SAVED, &payload);
 
     log::info!(
         "[clipflow] saved {} ({:.1}s, {:.1} MB) in {:.1} ms",
@@ -307,7 +388,7 @@ pub async fn save_instant_replay(
         result.flush_ms
     );
 
-    Ok(clip)
+    clip
 }
 
 // ---------------------------------------------------------------------------
@@ -315,12 +396,78 @@ pub async fn save_instant_replay(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
+pub async fn authorize_clip_preview(app: AppHandle, path: String) -> Result<(), String> {
+    let scope = app.asset_protocol_scope();
+    if scope.is_allowed(&path) {
+        return Ok(());
+    }
+    let root = if let Some(state) = app.try_state::<AppState>() {
+        state.output_dir()
+    } else {
+        #[cfg(windows)]
+        {
+            let reply = crate::studio::request(&app, "get_output_dir", serde_json::json!({})).await?;
+            PathBuf::from(reply.as_str().ok_or("Missing recorder output directory")?)
+        }
+        #[cfg(not(windows))]
+        return Err("Recorder state unavailable".into());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = library_preview_file(&root, Path::new(&path))?;
+        scope.allow_file(file).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn library_preview_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    // A draft/request may name an arbitrary file. Validate the actual target,
+    // including junctions, before granting this Studio access to just that file.
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let file = path.canonicalize().map_err(|e| e.to_string())?;
+    let relative = file.strip_prefix(&root).map_err(|_| "Clip outside output directory")?;
+    let supported = file.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["mp4", "mov", "mkv"].iter().any(|ext| e.eq_ignore_ascii_case(ext))
+    });
+    if relative.components().count() > 3 || !supported || !file.is_file() {
+        return Err("Not a library video".into());
+    }
+    Ok(file)
+}
+
+#[tauri::command]
 pub async fn get_recorded_clips(
-    state: State<'_, AppState>,
+    app: AppHandle,
     with_thumbnails: Option<bool>,
 ) -> Result<Vec<ClipMetadata>, String> {
-    let dir = state.output_dir();
     let thumbs = with_thumbnails.unwrap_or(true);
+    if let Some(state) = app.try_state::<AppState>() {
+        return scan_recorded_clips(state, thumbs).await;
+    }
+    #[cfg(windows)]
+    {
+        // The recorder owns tags and the scan cache. Decode optional previews
+        // beside the UI so large image payloads never travel through the pipe.
+        let reply = crate::studio::request(&app, "studio_library_metadata", serde_json::json!({})).await?;
+        let mut clips: Vec<ClipMetadata> = serde_json::from_value(reply).map_err(|e| e.to_string())?;
+        if thumbs {
+            return tauri::async_runtime::spawn_blocking(move || {
+                for clip in &mut clips {
+                    let seek = (clip.duration_seconds * 0.25).clamp(0.2, 8.0);
+                    clip.thumbnail = library::extract_thumbnail(Path::new(&clip.path), seek).ok();
+                }
+                clips
+            }).await.map_err(|e| format!("thumbnail task panicked: {e}"));
+        }
+        Ok(clips)
+    }
+    #[cfg(not(windows))]
+    Err("Recorder state unavailable".into())
+}
+
+pub(crate) async fn scan_recorded_clips(
+    state: State<'_, AppState>,
+    thumbs: bool,
+) -> Result<Vec<ClipMetadata>, String> {
+    let dir = state.output_dir();
     let mut clips = tauri::async_runtime::spawn_blocking(move || {
         library::scan_directory(&dir, thumbs).map_err(|e| e.to_string())
     })
@@ -683,11 +830,13 @@ pub async fn extract_png_frame(
 /// Writes a PNG (base64 data URL) into the ClipFlow output folder. Only accepts
 /// valid PNG bytes so the webview can never write arbitrary files.
 #[tauri::command]
-pub fn save_png_snapshot(
-    state: State<'_, AppState>,
+pub async fn save_png_snapshot(
+    app: AppHandle,
     png_base64: String,
     base_name: String,
 ) -> Result<String, String> {
+    #[cfg(windows)]
+    let _studio_write = crate::studio::local_write(&app).await?;
     use base64::Engine;
     let raw = png_base64.trim_start_matches("data:image/png;base64,");
     let bytes = base64::engine::general_purpose::STANDARD
@@ -705,11 +854,31 @@ pub fn save_png_snapshot(
     } else {
         sanitized.trim_end_matches(".png").to_string()
     };
-    let dir = state.output_dir();
+    let dir = if let Some(state) = app.try_state::<AppState>() {
+        state.output_dir()
+    } else {
+        #[cfg(windows)]
+        {
+            let reply = crate::studio::request(&app, "get_output_dir", serde_json::json!({})).await?;
+            serde_json::from_value::<PathBuf>(reply).map_err(|e| e.to_string())?
+        }
+        #[cfg(not(windows))]
+        return Err("Recorder state unavailable".into());
+    };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{stem}.png"));
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    write_snapshot(&dir, &path, &bytes).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+fn write_snapshot(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // Stage on the destination volume. Disk-full errors or a terminated Studio
+    // cannot truncate a previous snapshot at the same filename.
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.persist(path)?;
+    Ok(())
 }
 
 /// Reads a clip into memory and returns it as a base64 data URL so the webview
@@ -816,6 +985,10 @@ pub fn update_settings(
         s.hotkey_toggle = v;
     }
 
+    if patch.buffer_seconds.is_some() || patch.target_fps.is_some()
+        || patch.bitrate_kbps.is_some() || patch.codec.is_some() {
+        *state.active_profile.lock() = None;
+    }
     if let Some(v) = patch.buffer_seconds {
         s.buffer_seconds = v.clamp(5, 600);
         state.engine.set_buffer_seconds(s.buffer_seconds);
@@ -859,9 +1032,6 @@ pub fn update_settings(
     }
     if let Some(v) = patch.always_on_top {
         s.always_on_top = v;
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.set_always_on_top(v);
-        }
     }
     if let Some(v) = patch.auto_switch_profiles {
         s.auto_switch_profiles = v;
@@ -890,15 +1060,6 @@ pub fn update_settings(
     }
     if let Some(v) = patch.hud_enabled {
         s.hud_enabled = v;
-        if let Some(hud) = app.get_webview_window("hud") {
-            if v {
-                let _ = hud.show();
-                let _ = set_window_excluded_from_capture(&hud, true);
-            } else {
-                let _ = set_window_excluded_from_capture(&hud, false);
-                let _ = hud.hide();
-            }
-        }
     }
     if let Some(v) = patch.privacy_pause_when_unfocused {
         s.privacy_pause_when_unfocused = v;
@@ -931,7 +1092,16 @@ pub fn update_settings(
         s.eco_ram_free_gbs = v.clamp(1, 32);
     }
     s.save()?;
-    Ok(s.clone())
+    let updated = s.clone();
+    drop(s);
+    #[cfg(not(windows))]
+    if let Some(pinned) = patch.always_on_top {
+        crate::studio::set_pinned(&app, pinned);
+    }
+    if let Some(visible) = patch.hud_enabled {
+        set_hud_visible(app, visible)?;
+    }
+    Ok(updated)
 }
 
 /// Battery + RAM snapshot for the adaptive ECO capture mode. Cheap local
@@ -941,80 +1111,31 @@ pub fn get_power_state() -> Result<crate::power::PowerState, String> {
     crate::power::read_power_state()
 }
 
-/// Marks a window so Windows removes it from *every* capture path — DXGI
-/// Desktop Duplication (what the engine records with), Windows Graphics
-/// Capture, PrintWindow, BitBlt… The HUD floats above games while armed, and
-/// without this flag it would be baked into every clip. `exclude = true` sets
-/// WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+), `false` restores WDA_NONE.
-/// Best-effort: on pre-2004 builds the flag is unsupported and ignored.
+/// The Windows HUD owns its native controls and applies capture exclusion
+/// before showing them. It can stay visible for the entire recording.
 #[cfg(windows)]
-fn set_window_excluded_from_capture(
-    window: &tauri::WebviewWindow,
-    exclude: bool,
-) -> Result<(), String> {
-    use windows::Win32::Foundation::HWND as WinHwnd;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    };
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-    let flag = if exclude {
-        WDA_EXCLUDEFROMCAPTURE
-    } else {
-        WDA_NONE
-    };
-    unsafe {
-        SetWindowDisplayAffinity(WinHwnd(hwnd.0 as *mut _), flag)
-            .map_err(|e| e.to_string())
-    }
+#[tauri::command]
+pub fn set_hud_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    crate::hud::set_visible(&app, visible)
 }
 
+/// Other platforms use their configured overlay window on demand.
 #[cfg(not(windows))]
-fn set_window_excluded_from_capture(
-    _window: &tauri::WebviewWindow,
-    _exclude: bool,
-) -> Result<(), String> {
-    Ok(())
-}
-
-/// Re-asserts HWND_TOPMOST on the HUD. WebView2 can silently drop the topmost
-/// style (e.g. when another topmost window appears or focus changes), which is
-/// the classic "the overlay ended up below the game" symptom. Called after
-/// every show and periodically from the stats heartbeat while the HUD is up.
-#[cfg(windows)]
-pub(crate) fn force_topmost(window: &tauri::WebviewWindow) {
-    use windows::Win32::Foundation::HWND as WinHwnd;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    };
-    if let Ok(hwnd) = window.hwnd() {
-        unsafe {
-            let _ = SetWindowPos(
-                WinHwnd(hwnd.0 as *mut _),
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-            );
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub(crate) fn force_topmost(_window: &tauri::WebviewWindow) {}
-
-/// Shows / hides the always-on-top recording HUD window. While showing, it is
-/// positioned at the last spot the user dragged it to (or the deck's
-/// bottom-right corner on first use) and excluded from screen capture so it
-/// never appears in recorded clips. The HUD receives mouse input so it can be
-/// dragged around, but never steals focus (config `focus: false`).
 #[tauri::command]
 pub fn set_hud_visible(app: AppHandle, visible: bool) -> Result<(), String> {
     const HUD_W: i32 = 540;
     const HUD_H: i32 = 64;
-    let Some(hud) = app.get_webview_window("hud") else {
-        return Ok(());
+    let hud = match app.get_webview_window("hud") {
+        Some(hud) => hud,
+        None if visible => {
+            let config = app.config().app.windows.iter().find(|w| w.label == "hud")
+                .ok_or("Missing HUD window configuration")?;
+            let hud = tauri::WebviewWindowBuilder::from_config(&app, config)
+                .and_then(|builder| builder.build()).map_err(|e| e.to_string())?;
+            app.state::<crate::studio::Studio>().opened.notify_one();
+            hud
+        }
+        None => return Ok(()),
     };
     if !visible {
         // Persist the exact spot the HUD landed: the throttled Moved handler
@@ -1027,10 +1148,7 @@ pub fn set_hud_visible(app: AppHandle, visible: bool) -> Result<(), String> {
                 let _ = s.save();
             }
         }
-        // Remove the capture exclusion first (restore WDA_NONE), then hide.
-        let _ = set_window_excluded_from_capture(&hud, false);
-        let _ = hud.hide();
-        return Ok(());
+        return hud.destroy().map_err(|e| e.to_string());
     }
     // Restore the position the user dragged the HUD to; fall back to the
     // deck's bottom-right corner the very first time.
@@ -1056,11 +1174,6 @@ pub fn set_hud_visible(app: AppHandle, visible: bool) -> Result<(), String> {
     let _ = hud.set_position(position);
     let _ = hud.set_always_on_top(true);
     let _ = hud.show();
-    // From the moment it is visible it must be invisible to capture, and
-    // pinned above every window — WebView2 can silently drop the topmost
-    // style, so assert it right after showing.
-    force_topmost(&hud);
-    let _ = set_window_excluded_from_capture(&hud, true);
     Ok(())
 }
 
@@ -1191,6 +1304,10 @@ pub fn delete_profile(
         return Err(format!("profile '{profile_id}' not found"));
     }
     s.profile_map.retain(|m| m.profile_id != profile_id);
+    let mut active = state.active_profile.lock();
+    if active.as_deref() == Some(profile_id.as_str()) {
+        *active = None;
+    }
     s.save()?;
     Ok(s.clone())
 }
@@ -1241,7 +1358,13 @@ pub fn apply_profile(
     s.apply_profile_values(&profile);
     state.engine.set_buffer_seconds(s.buffer_seconds);
     s.save()?;
+    *state.active_profile.lock() = Some(profile.id);
     Ok(s.clone())
+}
+
+#[tauri::command]
+pub fn active_profile_id(state: State<'_, AppState>) -> Option<String> {
+    state.active_profile.lock().clone()
 }
 
 #[tauri::command]
@@ -1286,27 +1409,18 @@ pub fn set_toggle_hotkey(
 }
 
 #[tauri::command]
-pub fn show_main_window(app: AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-    Ok(())
+pub async fn show_main_window(app: AppHandle) -> Result<(), String> {
+    crate::studio::show(&app).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
-    Ok(())
+    crate::studio::close(&app).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn quit_app(state: State<'_, AppState>) -> Result<(), String> {
-    state.engine.stop();
-    std::process::exit(0);
+pub fn quit_app(app: AppHandle) {
+    app.exit(0);
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1423,7 +1537,49 @@ pub fn simulate_device_loss(state: State<'_, AppState>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_grants_only_individual_library_videos_in_the_selected_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("recordings");
+        let game = root.join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let video = game.join("clip.MP4");
+        std::fs::write(&video, b"fixture").unwrap();
+        assert_eq!(super::library_preview_file(&root, &video).unwrap(), video.canonicalize().unwrap());
+        let outside = dir.path().join("unrelated.mp4");
+        std::fs::write(&outside, b"fixture").unwrap();
+        assert!(super::library_preview_file(&root, &root.join("..").join("unrelated.mp4")).is_err());
+        let other = root.join("settings.json");
+        std::fs::write(&other, b"{}").unwrap();
+        assert!(super::library_preview_file(&root, &other).is_err());
+        assert!(super::library_preview_file(&root, &game.join("missing.mp4")).is_err());
+    }
+
+    #[test]
+    fn snapshot_replacement_publishes_complete_bytes_and_cleans_up_failed_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.png");
+        super::write_snapshot(dir.path(), &path, b"old image").unwrap();
+        super::write_snapshot(dir.path(), &path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(super::write_snapshot(dir.path(), dir.path(), b"unpublishable").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
     use super::split_at_seconds;
+
+    #[test]
+    fn session_totals_survive_history_eviction() {
+        let mut session = super::SaveSession::default();
+        for i in 1..=24 {
+            session.record(i * 10, i as f32);
+        }
+        assert_eq!((session.saves, session.bytes), (24, 3000));
+        assert_eq!(session.flush_history.len(), 20);
+        assert_eq!(session.flush_history.front(), Some(&5.0));
+        assert_eq!(session.flush_history.back(), Some(&24.0));
+    }
 
     #[test]
     fn rejects_clips_too_short_to_split() {

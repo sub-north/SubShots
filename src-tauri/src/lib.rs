@@ -3,15 +3,27 @@
 //! Tauri v2 application setup: tray icon, global shortcuts, the stats
 //! heartbeat and the IPC surface.
 
+mod background;
 pub mod clipmeta;
 pub mod commands;
 pub mod foreground;
 pub mod hotkeys;
 #[cfg(windows)]
+mod hud;
+#[cfg(windows)]
 mod instance;
 pub mod media;
+mod notifications;
 pub mod power;
 pub mod settings;
+mod updates;
+#[cfg(not(windows))]
+mod studio;
+#[cfg(windows)]
+#[path = "studio_host.rs"]
+mod studio;
+#[cfg(windows)]
+mod studio_commands;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +37,7 @@ use commands::{AppState, EVT_STATS};
 
 /// Throttle for persisting the HUD's dragged position — a drag emits a stream
 /// of move events, and rewriting settings.json at 60 Hz would be wasteful.
+#[cfg(not(windows))]
 static LAST_HUD_SAVE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -35,9 +48,14 @@ pub fn run() {
     .format_timestamp_millis()
     .init();
 
-    let context = tauri::generate_context!();
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
     #[cfg(windows)]
-    let _instance_guard = {
+    let is_child = std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(studio::HOST_ARG));
+    #[cfg(not(windows))]
+    let is_child = false;
+    #[cfg(windows)]
+    let _instance_guard = if is_child { None } else {
         let title = &context
             .config()
             .app
@@ -47,7 +65,7 @@ pub fn run() {
             .expect("ClipFlow requires a main window")
             .title;
         match instance::open(title) {
-            Ok(Some(guard)) => guard,
+            Ok(Some(guard)) => Some(guard),
             Ok(None) => return,
             Err(e) => {
                 log::error!("[clipflow] could not secure single-instance startup: {e}");
@@ -55,8 +73,14 @@ pub fn run() {
             }
         }
     };
+    #[cfg(windows)]
+    for window in &mut context.config_mut().app.windows {
+        // The permanent process must never instantiate WebView2, even at boot.
+        window.create = is_child && window.label == "main";
+        window.visible = false;
+    }
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -71,7 +95,9 @@ pub fn run() {
         // driven from the UI; nothing runs in the background.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(
+        .manage(studio::Studio::default());
+    if !is_child {
+        builder = builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     hotkeys::on_shortcut(app, shortcut, event.state());
@@ -79,10 +105,29 @@ pub fn run() {
                 .build(),
         )
         .manage(AppState::new())
-        .setup(|app| {
+        .manage(updates::Updates::default());
+    }
+    #[cfg(windows)]
+    if is_child {
+        match studio::client_startup() {
+            Ok(client) => { builder = builder.manage(client); }
+            Err(e) => { log::error!("Studio launch failed: {e}"); return; }
+        }
+    }
+    builder.setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(windows)]
+            if is_child {
+                studio::connect_client(&handle)?;
+                return Ok(());
+            }
 
             build_tray(&handle)?;
+            #[cfg(windows)]
+            instance::listen(&handle)?;
+            #[cfg(windows)]
+            { studio::listen(&handle); studio::request_show(&handle); }
+            background::start(handle.clone());
 
             let (save_key, toggle_key, autostart, cfg) = {
                 let state = handle.state::<AppState>();
@@ -172,40 +217,37 @@ pub fn run() {
                 });
             }
 
-            // Stats heartbeat: 4 Hz is enough for smooth gauges and costs
-            // roughly nothing (one atomic read per field).
+            let hud_enabled = handle.state::<AppState>().settings.read().hud_enabled;
+            if hud_enabled {
+                if let Err(e) = commands::set_hud_visible(handle.clone(), true) {
+                    log::error!("Could not restore recording HUD: {e}");
+                }
+            }
+            // Window teardown releases the browser. With no gauges visible the
+            // stats task sleeps until an explicit request recreates a window.
             let h = handle.clone();
             tauri::async_runtime::spawn(async move {
-                let mut ticker = tokio::time::interval(Duration::from_millis(250));
-                let mut topmost_tick = 0u32;
                 loop {
-                    ticker.tick().await;
+                    if !studio::is_open(&h) && h.get_webview_window("hud").is_none() {
+                        h.state::<studio::Studio>().opened.notified().await;
+                        continue;
+                    }
                     let Some(state) = h.try_state::<AppState>() else {
                         break;
                     };
                     let stats = state.engine.stats();
-                    if h.emit(EVT_STATS, stats).is_err() {
-                        break;
-                    }
-                    // WebView2 can silently drop the HUD's topmost style;
-                    // re-assert it every ~2 s while the HUD is visible so it
-                    // stays pinned above games (incl. borderless fullscreen).
-                    topmost_tick = topmost_tick.wrapping_add(1);
-                    if topmost_tick % 8 == 0 {
-                        if let Some(hud) = h.get_webview_window("hud") {
-                            if hud.is_visible().unwrap_or(false) {
-                                commands::force_topmost(&hud);
-                            }
-                        }
-                    }
+                    // A window can close between the lookup and dispatch.
+                    let _ = h.emit(EVT_STATS, stats);
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                 }
             });
 
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             // Remember where the user dragged the HUD so it comes back to the
             // same spot next time the buffer arms (throttled to ~2 writes/s).
+            #[cfg(not(windows))]
             if let WindowEvent::Moved(pos) = event {
                 if window.label() == "hud" {
                     let now = std::time::Instant::now();
@@ -226,24 +268,47 @@ pub fn run() {
                 }
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                #[cfg(windows)]
+                if is_child && window.label() == "main" {
+                    api.prevent_close();
+                    studio::system_close();
+                    return;
+                }
                 let minimize = window
                     .app_handle()
                     .try_state::<AppState>()
                     .map(|s| s.settings.read().minimize_to_tray)
                     .unwrap_or(true);
-                if minimize && window.label() == "main" {
-                    // Closing the window must never kill the buffer.
+                if window.label() == "main" {
                     api.prevent_close();
-                    let _ = window.hide();
+                    if minimize {
+                        if let Err(e) = studio::close(window.app_handle()) {
+                            log::error!("Could not close Studio: {e}");
+                        }
+                    } else {
+                        window.app_handle().exit(0);
+                    }
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(move |invoke| {
+          #[cfg(windows)]
+          if is_child && studio_commands::handles(invoke.message.command()) {
+              return studio::forward(invoke);
+          }
+          local_command(tauri::generate_handler![
+            studio::get_studio_draft,
             commands::start_replay_buffer,
             commands::stop_replay_buffer,
             commands::get_engine_stats,
             commands::set_buffer_seconds,
             commands::save_instant_replay,
+            commands::take_pending_hotkey_trimmer,
+            commands::get_save_session,
+            updates::claim_studio_startup,
+            updates::install_latest_update,
+            updates::update_status,
+            commands::authorize_clip_preview,
             commands::get_recorded_clips,
             commands::get_clip_thumbnail,
             commands::trim_clip,
@@ -270,6 +335,7 @@ pub fn run() {
             commands::get_output_dir,
             commands::get_foreground_game,
             commands::get_profiles,
+            commands::active_profile_id,
             commands::save_profile,
             commands::delete_profile,
             commands::set_profile_map,
@@ -288,14 +354,24 @@ pub fn run() {
             commands::get_system_report,
             commands::quit_app,
             commands::simulate_device_loss,
-        ])
+        ], invoke)
+        })
         .build(context)
         .expect("error while building ClipFlow")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.engine.stop();
+        .run(move |app, event| {
+            match event {
+                #[cfg(not(windows))]
+                tauri::RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == "main" => {
+                    studio::closed(app);
+                    log::info!("Studio WebView destroyed; tray and recorder remain available");
                 }
+                tauri::RunEvent::ExitRequested { code: None, api, .. } if !is_child => api.prevent_exit(),
+                tauri::RunEvent::Exit if !is_child => {
+                    #[cfg(windows)]
+                    studio::shutdown(app);
+                    app.state::<AppState>().engine.stop();
+                }
+                _ => {}
             }
         });
 }
@@ -331,26 +407,15 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let Some(state) = h.try_state::<AppState>() else {
                         return;
                     };
-                    // Privacy mode: the ring is empty while no game is focused.
-                    if let Some(msg) = commands::privacy_blocked_message(&state, None) {
-                        let _ = h.emit(commands::EVT_ERROR, msg);
-                        return;
+                    if let Err(error) = commands::save_instant_replay(
+                        state, h.clone(), Some(30.0), Some("tray".into()), None,
+                    ).await {
+                        hotkeys::report_save_error(&h, error);
                     }
-                    let engine = Arc::clone(&state.engine);
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        engine.flush_to_disk(Some(30.0))
-                    })
-                    .await;
                 });
             }
             "toggle" => hotkeys::trigger_toggle(app.clone()),
-            "show" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
-            }
+            "show" => studio::request_show(app),
             "folder" => {
                 use tauri_plugin_opener::OpenerExt;
                 if let Some(state) = app.try_state::<AppState>() {
@@ -359,12 +424,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     let _ = app.opener().open_path(dir, None::<&str>);
                 }
             }
-            "quit" => {
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.engine.stop();
-                }
-                std::process::exit(0);
-            }
+            "quit" => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -377,12 +437,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     button: MouseButton::Left,
                     ..
                 } => {
-                    let app = tray.app_handle();
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.show();
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
+                    studio::request_show(tray.app_handle());
                 }
                 _ => {}
             }
@@ -399,3 +454,10 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 /// the shortcut handler directly.
 pub use tauri_plugin_global_shortcut::ShortcutState as GlobalShortcutState;
 const _: fn(ShortcutState) -> bool = |s| matches!(s, ShortcutState::Pressed);
+
+fn local_command<F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool>(
+    handler: F,
+    invoke: tauri::ipc::Invoke<tauri::Wry>,
+) -> bool {
+    handler(invoke)
+}

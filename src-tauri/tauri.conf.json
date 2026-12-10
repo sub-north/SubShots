@@ -30,6 +30,7 @@
       },
       {
         "label": "hud",
+        "create": false,
         "title": "ClipFlow HUD",
         "url": "index.html?hud=1",
         "width": 540,
