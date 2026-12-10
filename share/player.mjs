@@ -24,6 +24,9 @@ export default {
       return new Response(null, {status: 405, headers: {...headers, Allow: 'GET, HEAD'}});
     }
     const url = new URL(request.url);
+    if (url.pathname === '/.well-known/subclips-player') {
+      return new Response(request.method === 'HEAD' ? null : 'subclips-player-v1', {headers});
+    }
     if (url.pathname === '/oauth/callback') {
       const callback = new URL('http://127.0.0.1:42791/callback');
       for (const field of ['code','state','error']) {

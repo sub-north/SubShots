@@ -1,0 +1,8 @@
+name = "subclips-auth"
+main = "publisher-callback.mjs"
+compatibility_date = "2026-06-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false

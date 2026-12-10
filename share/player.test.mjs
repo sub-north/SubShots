@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import player from './player.mjs';
+import publisherCallback from './publisher-callback.mjs';
 
 const id = Math.floor(Date.now()/1000 + 600) + '-' + '8f'.repeat(16);
 const key = 'subclips/' + id + '.mp4';
@@ -49,11 +50,17 @@ test('public route rejects mutation', async () => {
 
 test('OAuth callback forwards only the authorization response to the fixed loopback receiver', async () => {
   const request = new Request('https://player.example/oauth/callback?code=sample&state=nonce&next=https://other.invalid');
-  const response = await player.fetch(request, {});
+  const response = await publisherCallback.fetch(request);
   assert.equal(response.status, 302);
   assert.equal(response.headers.get('location'), 'http://127.0.0.1:42791/callback?code=sample&state=nonce');
   assert.match(response.headers.get('cache-control'), /no-store/);
   assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+});
+
+test('publisher only serves the callback and customer player exposes its version', async () => {
+  const req = new Request('https://worker.invalid/.well-known/subclips-player');
+  assert.equal((await publisherCallback.fetch(req)).status,404);
+  assert.equal(await (await player.fetch(req,{})).text(),'subclips-player-v1');
 });
 
 test('hourly cleanup deletes only expired Sub Clips keys across pages', async () => {

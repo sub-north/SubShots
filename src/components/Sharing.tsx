@@ -3,6 +3,7 @@ import {clipflow} from '../lib/bridge';
 import type {ClipMetadata} from '../lib/types';
 
 type Inventory = {bucket:string;player:string;limitMiB:number;items:{id:string;bytes:number}[]};
+type Setup = {linked:boolean;publisherReady?:boolean;stage?:'select'|'billing'|'approve'|'setup'|'ready';accounts?:{id:string;name:string}[];account?:string};
 async function action<T>(action:string, fields:Record<string,unknown>={}):Promise<T> {
   return window.__TAURI__!.core.invoke<T>('share_action',{request:{...fields,action}});
 }
@@ -16,28 +17,43 @@ export default function Sharing({clips}:{clips:ClipMetadata[]}) {
   const [advanced,F]=useState(false),[path,S]=useState(''),[days,D]=useState(7),[limit,L]=useState(1024);
   const [trim,M]=useState(false),[start,X]=useState(0),[end,Y]=useState(0),[url,U]=useState('');
   const [confirmDelete,confirm]=useState('');
+  const [setup,setSetup]=useState<Setup>({linked:false});
+  const [signedUp,setSignedUp]=useState(false);
   const run=async(fn:()=>Promise<void>)=>{working(true);notify('');try{await fn()}catch(e){notify(String(e))}finally{working(false)}};
   const choose=(value:string)=>{localStorage.setItem('subclips-sharing-mode',value);setMode(value)};
   const update=(data:Inventory)=>{inventory(data);L(data.limitMiB);link(true)};
-  const enter=()=>void run(async()=>{choose('share');show(true);const s=await action<{linked:boolean}>('status');link(s.linked);if(s.linked)update(await action('list'))});
+  const sync=async(s:Setup)=>{setSetup(s);link(s.linked);if(s.linked)update(await action('list'))};
+  const advance=(name:string,fields:Record<string,unknown>={})=>void run(async()=>sync(await action<Setup>(name,fields)));
+  const enter=()=>void run(async()=>{choose('share');show(true);await sync(await action<Setup>('status'))});
   return <section className="relative z-10 shrink-0 overflow-auto bg-slate-950 px-4 py-1 text-sm text-slate-200" style={{maxHeight:'55vh'}}>
     {mode==='new' && <span>Where should clips be saved? </span>}
     {mode==='new' && <button className={button} onClick={()=>choose('local')}>Local only</button>}
     <button className={button} disabled={busy} onClick={()=>open?show(false):enter()}>{open?'Close sharing':mode==='new'?'Local + Share':'Sharing'}</button>
     {open && <fieldset disabled={busy} className="my-2 flex flex-wrap items-center gap-3">
       {!linked && <>
-        <details className="w-full"><summary>Set up your first Cloudflare account</summary>
-          <ol className="ml-6 list-decimal">
-            <li>Create a Cloudflare account and verify your email. You can use Local only until you are ready.</li>
-            <li>Review Cloudflare’s billing terms before enabling R2. Create a private bucket dedicated to your shared clips.</li>
-            <li>Deploy the supplied Sub Clips player with the CLIPS binding pointing to that bucket. Enable its hourly cleanup trigger.</li>
-            <li>In Manage Account → OAuth clients, register a private desktop client with S256 PKCE, no client secret, and permission to read and write objects in your bucket. Use the player’s HTTPS origin followed by /oauth/callback as its redirect URL.</li>
-            <li>Enter the account ID, bucket, player origin and public client ID below. Link Cloudflare opens the consent page in your browser.</li>
-          </ol></details>
+        {!setup.stage && <>
+        <button className={button} onClick={()=>run(async()=>{await action('signup');setSignedUp(true)})}>Create Account</button>
+        <button className={button} disabled={setup.publisherReady===false} onClick={()=>advance('connect')}>{signedUp?'Continue after signup':'Link Existing Account'}</button>
+        {setup.publisherReady===false && <span>Public linking is awaiting Sub Clips publisher registration.</span>}
+        {signedUp && <span>Verify your email in the browser, then return here to link your account.</span>}
+        <details className="w-full"><summary>Advanced Settings</summary>
         {([['Account ID',account,A],['Bucket',bucket,B],['Player HTTPS origin',player,P]] as const).map(([name,value,set])=><label key={name}>{name} <input className={input} value={value} onChange={e=>set(e.target.value.trim())}/></label>)}
         <label><input type="checkbox" checked={advanced} onChange={e=>F(e.target.checked)}/> Advanced bucket token</label>
         {advanced?<label>Bucket-scoped API token <input type="password" className={input} value={token} onChange={e=>T(e.target.value)}/></label>:<label>Public client ID <input className={input} value={client} onChange={e=>C(e.target.value.trim())}/></label>}
         <button className={button} onClick={()=>run(async()=>{try{update(await action(advanced?'fallback':'oauth',{account,bucket,player,client,token:advanced?token:''}))}finally{T('')}})}>Link Cloudflare</button>
+        </details></>}
+        {setup.stage==='select' && <><span>Choose your Cloudflare account</span>{setup.accounts?.map(a=>
+          <button key={a.id} className={button} onClick={()=>advance('select',{account:a.id})}>{a.name}</button>)}</>}
+        {setup.stage==='billing' && <>
+          <span>Cloudflare requires an R2 subscription. Review the terms and approve activation in your browser. Usage above the included allowance can incur charges.</span>
+          <button className={button} onClick={()=>advance('billing')}>Review billing in Cloudflare</button>
+          <button className={button} onClick={()=>advance('recheck')}>Check activation</button>
+        </>}
+        {(setup.stage==='approve'||setup.stage==='setup') && <>
+          <span>Set up a private clip bucket, web player and hourly expiry cleanup in {setup.accounts?.find(a=>a.id===setup.account)?.name || 'your account'}. Sub Clips will register a workers.dev address if needed. Storage, requests and scheduled runs may incur charges.</span>
+          <button className={button} onClick={()=>advance('provision',{approved:true})}>{setup.stage==='setup'?'Resume sharing setup':'Approve sharing setup'}</button>
+        </>}
+        {setup.stage && <button className={button} onClick={()=>advance('unlink')}>Disconnect on this PC</button>}
       </>}
       {linked && <>
         <button className={button} onClick={()=>run(async()=>update(await action('list')))}>Refresh storage</button>

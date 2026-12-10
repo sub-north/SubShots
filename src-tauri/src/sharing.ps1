@@ -44,12 +44,14 @@ function Link-OAuth($a) {
     $state = Nonce
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $challenge = Base64Url ($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($verifier))) } finally { $sha.Dispose() }
-    $redirect = $a.player + '/oauth/callback'
+    $redirect = if ($a.redirect) { $a.redirect } else { $a.player + '/oauth/callback' }
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 42791)
     $listener.ExclusiveAddressUse = $true
     $listener.Start()
     try {
-        $url = "$auth/auth?" + (Query @{client_id=$a.client;response_type='code';redirect_uri=$redirect;state=$state;code_challenge=$challenge;code_challenge_method='S256'})
+        $argsAuth=@{client_id=$a.client;response_type='code';redirect_uri=$redirect;state=$state;code_challenge=$challenge;code_challenge_method='S256'}
+        if ($a.scopes) { $argsAuth.scope=$a.scopes }
+        $url = "$auth/auth?" + (Query $argsAuth)
         Start-Process $url
         $deadline = [DateTime]::UtcNow.AddMinutes(4)
         while ([DateTime]::UtcNow -lt $deadline) {
@@ -112,8 +114,18 @@ function Execute($q) {
     }
 }
 function Execute-Locked($q) {
-    if ($q.action -eq 'unlink') { [IO.File]::Delete($vault); return @{linked=$false} }
-    if ($q.action -eq 'status') { return @{linked=[IO.File]::Exists($vault)} }
+    if ($q.action -eq 'unlink') {
+        if ([IO.File]::Exists($vault)) { Remember-Resources (Read-Account); [IO.File]::Delete($vault) }
+        return @{linked=$false;publisherReady=(Test-PublisherConfig)}
+    }
+    if ($q.action -eq 'status') {
+        if (![IO.File]::Exists($vault)) { return @{linked=$false;publisherReady=(Test-PublisherConfig)} }
+        $saved=Read-Account
+        if ($saved.stage -and $saved.stage -ne 'ready') { return Setup-Status $saved }
+        return @{linked=$true}
+    }
+    if ($q.action -eq 'signup') { Start-Process 'https://dash.cloudflare.com/sign-up'; return @{opened=$true} }
+    if ($q.action -eq 'connect') { return Connect-Publisher }
     if ($q.action -in 'oauth','fallback') {
         if ($q.account -cnotmatch '^[a-f0-9]{32}$' -or $q.bucket -cnotmatch '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$') { throw 'Check the account ID and bucket name.' }
         if ($q.player -cnotmatch '^https://[a-z0-9.-]+$') { throw 'Enter the HTTPS origin of your deployed player.' }
@@ -130,6 +142,7 @@ function Execute-Locked($q) {
         Save-Account $a
     }
     switch ($q.action) {
+        { $a.stage -and $a.stage -ne 'ready' } { return Continue-Setup $a $q }
         'list' { return Inventory $a }
         'limit' {
             $limit=[int]$q.limitMiB

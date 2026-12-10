@@ -1,6 +1,7 @@
 # Windows PowerShell 5.1. All Cloudflare and browser interactions are mocked.
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../src-tauri/src/sharing.ps1"
+. "$PSScriptRoot/../src-tauri/src/onboarding.ps1"
 $root=Join-Path ([IO.Path]::GetTempPath()) ('subclips-test-'+[guid]::NewGuid())
 $vault=Join-Path $root 'sharing.dpapi'
 $objects=@{}
@@ -10,6 +11,7 @@ function Start-Process($url) {
     $p=[Web.HttpUtility]::ParseQueryString(([uri]$url).Query)
     Assert ($p['code_challenge_method'] -eq 'S256') 'Wrong PKCE method'
     $script:challenge=$p['code_challenge']
+    if ($expectedRedirect) { Assert ($p['redirect_uri'] -ceq $expectedRedirect) 'Wrong browser callback' }
     $stale=[Net.Sockets.TcpClient]::new('127.0.0.1',42791)
     try {
         $invalid=[Text.Encoding]::ASCII.GetBytes("GET /callback?code=stale&state=wrong HTTP/1.1`r`n`r`n")
@@ -28,6 +30,7 @@ function Invoke-RestMethod($Uri,$Method,$ContentType,$Body,$Headers,$InFile,$Tim
             return @{access_token='fixture-private-token';expires_in=3600;refresh_token='rotated-refresh'}
         }
         Assert ($p['code'] -ceq 'fixture') 'Accepted stale authorization response'
+        if ($expectedRedirect) { Assert ($p['redirect_uri'] -ceq $expectedRedirect) 'Token redirect mismatch' }
         $sha=[Security.Cryptography.SHA256]::Create()
         try {Assert ((Base64Url ($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($p['code_verifier'])))) -ceq $script:challenge) 'Verifier mismatch'} finally {$sha.Dispose()}
         return @{access_token='fixture-private-token';expires_in=3600;refresh_token='fixture-refresh'}
@@ -44,6 +47,18 @@ function Invoke-RestMethod($Uri,$Method,$ContentType,$Body,$Headers,$InFile,$Tim
     return @{success=$true}
 }
 try {
+    foreach ($expectedRedirect in 'http://127.0.0.1:42791/callback','https://subclips-test.example.workers.dev/oauth/callback') {
+        $env:SUBCLIPS_OAUTH_CALLBACK=$expectedRedirect
+        $env:SUBCLIPS_OAUTH_CLIENT_ID='fixture-client-id';$env:SUBCLIPS_OAUTH_SCOPES='test-only'
+        Assert (Test-PublisherConfig) 'Valid callback rejected'
+        $trial=@{client='fixture-client-id';redirect=$expectedRedirect;scopes='test-only';token='';refresh='';until=0}
+        Link-OAuth $trial
+        Assert ($trial.token -ceq 'fixture-private-token') 'Local PKCE flow failed'
+        $script:browser.Dispose()
+    }
+    $expectedRedirect=$null
+    $env:SUBCLIPS_OAUTH_CALLBACK='http://example.com/callback'
+    Assert (!(Test-PublisherConfig)) 'Accepted remote plaintext callback'
     $q=@{action='oauth';player='https://example.workers.dev';account=('a'*32);bucket='example';client='fixture-client-id'}
     $list=Execute $q
     Assert ($list.items.Count -eq 0) 'Link caused upload'

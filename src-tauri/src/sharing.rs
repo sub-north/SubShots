@@ -10,7 +10,6 @@ pub async fn share_action(app: AppHandle, mut request: Value) -> Result<Value, S
     }
     #[cfg(windows)]
     {
-        use base64::{engine::general_purpose::STANDARD, Engine};
         use std::{
             io::Write,
             os::windows::process::CommandExt,
@@ -40,11 +39,17 @@ pub async fn share_action(app: AppHandle, mut request: Value) -> Result<Value, S
         tauri::async_runtime::spawn_blocking(move || {
             static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _lock = LOCK.try_lock().map_err(|_| "Another sharing operation is in progress")?;
-            let script = concat!(include_str!("sharing.ps1"), "\ntry { $q=[Console]::In.ReadToEnd() | ConvertFrom-Json; $result=Execute $q; ConvertTo-Json -InputObject $result -Depth 6 -Compress } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }");
-            let encoded = STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
+            // Only embedded, build-time sources are executed. Renderer data travels as JSON on stdin.
+            let script = concat!(include_str!("sharing.ps1"), "\n", include_str!("onboarding.ps1"));
+            let entry = "try { . ([scriptblock]::Create($env:SUBCLIPS_NATIVE_SCRIPT)); $q=[Console]::In.ReadToEnd() | ConvertFrom-Json; $result=Execute $q; ConvertTo-Json -InputObject $result -Depth 6 -Compress } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }";
             let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing Windows directory")?)
                 .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-            let mut child = Command::new(exe).args(["-NoProfile","-NonInteractive","-EncodedCommand",&encoded])
+            let mut child = Command::new(exe).args(["-NoProfile","-NonInteractive","-Command",entry])
+                .env("SUBCLIPS_NATIVE_SCRIPT", script)
+                .env("SUBCLIPS_PLAYER_MODULE", include_str!("../../share/player.mjs"))
+                .env("SUBCLIPS_OAUTH_CLIENT_ID", option_env!("SUBCLIPS_OAUTH_CLIENT_ID").unwrap_or(""))
+                .env("SUBCLIPS_OAUTH_CALLBACK", option_env!("SUBCLIPS_OAUTH_CALLBACK").unwrap_or(""))
+                .env("SUBCLIPS_OAUTH_SCOPES", option_env!("SUBCLIPS_OAUTH_SCOPES").unwrap_or(""))
                 .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
                 .spawn().map_err(|e| e.to_string())?;
             child.stdin.take().ok_or("Missing input pipe")?.write_all(request.to_string().as_bytes()).map_err(|e| e.to_string())?;

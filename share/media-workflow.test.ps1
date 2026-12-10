@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Clip,[Parameter(Mandatory)][string]$FFprobe)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/../src-tauri/src/sharing.ps1"
+. "$PSScriptRoot/../src-tauri/src/onboarding.ps1"
 $root=Join-Path ([IO.Path]::GetTempPath()) ('subclips-media-'+[guid]::NewGuid())
 [IO.Directory]::CreateDirectory($root) | Out-Null
 $vault=Join-Path $root 'sharing.dpapi'
@@ -18,6 +19,17 @@ try {
     do {Start-Sleep -Milliseconds 100;if(Test-Path $portFile){$port=[IO.File]::ReadAllText($portFile).Trim()}} until ($port -or $server.HasExited -or [DateTime]::UtcNow -gt $deadline)
     if ($port -notmatch '^\d+$') {throw 'Loopback fixture failed to start'}
     $origin="http://127.0.0.1:$port"
+    # Substitute only the host in this test process. Production uses a fixed HTTPS API origin.
+    $clientBody=(Get-Command Cloud-Api).ScriptBlock.ToString().Replace('https://api.cloudflare.com', $origin)
+    Set-Item Function:Cloud-Api ([scriptblock]::Create($clientBody))
+    $a=@{token='fixture-token';bucket='test-bucket'}
+    if ((Cloud-Api $a GET '/accounts').result_info.total_count -ne 1) {throw 'Account discovery transport failed'}
+    try {$null=Cloud-Api $a GET '/accounts/example/r2/buckets';throw 'Expected missing subscription'}
+    catch {if ($_.Exception.Data['code'] -ne 10042) {throw}}
+    $env:SUBCLIPS_PLAYER_MODULE=Get-Content "$PSScriptRoot/player.mjs" -Raw
+    $form=Player-Form $a
+    try {$null=Cloud-Api $a PUT '/accounts/example/workers/scripts/test' $form} finally {$form.Dispose()}
+    $null=Cloud-Api $a PUT '/accounts/example/workers/scripts/test/schedules' @(@{cron='17 * * * *'})
     $null=Execute @{action='fallback';player='https://player.example';account=('a'*32);bucket='example';token='fixture-token'}
     $result=Execute @{action='upload';days=1;path=(Resolve-Path -LiteralPath $Clip).Path}
     $watch=$origin+([uri]$result.url).AbsolutePath

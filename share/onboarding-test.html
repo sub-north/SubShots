@@ -21,7 +21,12 @@ window.__TAURI__ = {core:{invoke:async (cmd,args)=>{
   calls.push(q.action);
   switch(q.action) {
     case 'status': return {linked:false};
-    case 'oauth': case 'list': return {...data};
+    case 'signup': return {opened:true};
+    case 'connect': return {linked:false,stage:'select',accounts:[{id:'id',name:'Test account'}]};
+    case 'select': case 'billing': return {linked:false,stage:'billing'};
+    case 'recheck': return {linked:false,stage:'approve'};
+    case 'provision': check(q.approved===true,'approval missing');return {linked:true};
+    case 'list': return {...data};
     case 'upload':
       check(q.path === 'copy.mp4', 'unexpected upload');
       data.items=[{id,bytes:1024}];
@@ -48,7 +53,14 @@ async function run() {
   await click('Local only');
   check(!calls.length, 'Local only invoked sharing');
   await click('Sharing');
-  await click('Link Cloudflare');
+  check(document.querySelector('details summary').textContent==='Advanced Settings' && !document.querySelector('details').open, 'manual fields exposed');
+  check([...document.querySelectorAll('button')].some(b=>b.textContent==='Link Existing Account'),'missing account linking');
+  await click('Create Account');
+  await click('Continue after signup');
+  await click('Test account');
+  await click('Review billing in Cloudflare');
+  await click('Check activation');
+  await click('Approve sharing setup');
   const select=document.querySelector('select');
   select.value='source.mp4';
   select.dispatchEvent(new Event('change',{bubbles:true}));
@@ -61,7 +73,7 @@ async function run() {
   await click('Delete cloud copy');
   check(data.items.length===1,'deleted before confirmation');
   await click('Confirm deletion');
-  check(calls.join(',')==='status,oauth,trim_clip,upload,list,delete' && !data.items.length,'action sequence');
+  check(calls.join(',')==='status,signup,connect,select,billing,recheck,provision,list,trim_clip,upload,list,delete' && !data.items.length,'action sequence');
   document.querySelector('output').textContent='PASS';
 }
 run().catch(error=>{document.querySelector('output').textContent=String(error);});
