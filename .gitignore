@@ -3,6 +3,10 @@ node_modules/
 dist/
 .DS_Store
 *.local
+.env
+.env.*
+!.env.example
+npm-debug.log*
 
 # Release artifacts
 release_v1.0.0/
