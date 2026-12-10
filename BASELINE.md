@@ -8,7 +8,7 @@ Recorded on 10 December 2026 at `23bf5cd`, based on ClipFlow 1.4.2. The test PC 
 | Saving and playback | The 15.02 s MP4 saved and played in ClipFlow. |
 | Trimming | ClipFlow exported a 7.70 s stream-copy trim with H.264 video and AAC audio. |
 | Process memory | ClipFlow reported 129 MB disarmed and 159 MB armed before playback. |
-| Global hotkeys with two instances | The newer desktop build did not respond to `Alt+Shift+C` while the earlier build was running in the tray. The single-instance check is pending. |
+| Global hotkeys | The newer desktop build ignored `Alt+Shift+C` while the earlier build was in the tray. After both quit, `Alt+Shift+C` disarmed and rearmed the single running copy. `Alt+C` saved a 14.45 s replay with 434 decoded frames, about 30 FPS. |
 
 An offscreen test fed 180 capture ticks at 60 Hz to ClipFlow's original asynchronous NVIDIA H.264 encoder at 3440×1440 and 12 Mb/s. It returned 90 video packets and 180 `0x8000FFFF` drain errors. FFmpeg's NVENC path encoded 180 generated frames at 3440×1440 in 0.79 s as a hardware capacity check.
 
