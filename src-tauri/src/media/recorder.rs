@@ -297,6 +297,8 @@ pub struct RollingRingBuffer {
     window_hns: i64,
     hard_byte_cap: usize,
     bytes: usize,
+    // Odd generations are gated. Both gate transitions invalidate queued audio.
+    privacy_epoch: u64,
 }
 
 impl RollingRingBuffer {
@@ -307,6 +309,7 @@ impl RollingRingBuffer {
             window_hns: window_seconds as i64 * HNS_PER_SECOND,
             hard_byte_cap: hard_byte_cap_mb * 1024 * 1024,
             bytes: 0,
+            privacy_epoch: 0,
         }
     }
 
@@ -316,6 +319,16 @@ impl RollingRingBuffer {
     }
 
     pub fn push(&mut self, pkt: EncodedPacket) {
+        if self.privacy_epoch % 2 != 0 {
+            return;
+        }
+        // A delta is unusable after a device reset or if the memory limit
+        // evicted the entire last GOP. Resume with the next random access unit.
+        if pkt.track == TrackKind::Video && !pkt.keyframe
+            && self.video.back().map(|p| p.generation) != Some(pkt.generation)
+        {
+            return;
+        }
         self.bytes += pkt.heap_size();
         match pkt.track {
             TrackKind::Video => self.video.push_back(pkt),
@@ -335,13 +348,13 @@ impl RollingRingBuffer {
         let cutoff = newest - self.window_hns;
 
         loop {
-            let over_time = self
-                .video
-                .front()
-                .map(|p| p.pts_hns < cutoff)
-                .unwrap_or(false);
+            // Keep the keyframe immediately before the requested start; a
+            // steady 180 s buffer should retain the full requested duration.
+            let over_time = self.video.iter().skip(1)
+                .take_while(|p| p.pts_hns <= cutoff)
+                .any(|p| p.keyframe);
             let over_bytes = self.bytes > self.hard_byte_cap;
-            if !(over_time || over_bytes) || self.video.len() < 2 {
+            if !(over_time || over_bytes) || self.video.is_empty() {
                 break;
             }
 
@@ -357,17 +370,18 @@ impl RollingRingBuffer {
                 let p = self.video.pop_front().unwrap();
                 self.bytes -= p.heap_size().min(self.bytes);
             }
+            self.prune_audio();
         }
 
-        // Audio is independent of GOPs, just clip to the oldest surviving video
-        // timestamp minus 200 ms of lead-in so the muxer can align cleanly.
-        let audio_cutoff = self
-            .video
-            .front()
-            .map(|p| p.pts_hns - HNS_PER_SECOND / 5)
-            .unwrap_or(i64::MIN);
+        self.prune_audio();
+    }
+
+    fn prune_audio(&mut self) {
+        // Preserve at most 200 ms of lead-in while waiting for a first keyframe.
+        let oldest_video = self.video.front().or_else(|| self.audio.back());
+        let audio_cutoff = oldest_video.map_or(i64::MIN, |p| p.pts_hns - HNS_PER_SECOND / 5);
         while let Some(front) = self.audio.front() {
-            if front.pts_hns >= audio_cutoff {
+            if front.pts_hns >= audio_cutoff && (self.bytes <= self.hard_byte_cap || !self.video.is_empty()) {
                 break;
             }
             let p = self.audio.pop_front().unwrap();
@@ -397,9 +411,25 @@ impl RollingRingBuffer {
         self.bytes = 0;
     }
 
+    pub(super) fn privacy_epoch(&self) -> u64 {
+        self.privacy_epoch
+    }
+
+    fn set_privacy_gate(&mut self, gated: bool) {
+        if (self.privacy_epoch % 2 != 0) != gated {
+            self.privacy_epoch = self.privacy_epoch.wrapping_add(1);
+            if gated {
+                self.clear();
+            }
+        }
+    }
+
     /// Cheap snapshot used by the Alt+C flush. Only the newest `generation`
     /// survives and the video track always starts on a key frame.
     pub fn snapshot(&self, max_seconds: Option<f32>) -> (Vec<EncodedPacket>, Vec<EncodedPacket>) {
+        if self.video.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
         let generation = self.video.back().map(|p| p.generation).unwrap_or(0);
         let newest = self.newest_pts();
         let lower_bound = match max_seconds {
@@ -429,10 +459,11 @@ impl RollingRingBuffer {
             .collect();
 
         let audio_start = video.first().map(|p| p.pts_hns).unwrap_or(0);
+        let audio_end = video.last().map_or(0, |p| p.pts_hns + p.duration_hns);
         let audio: Vec<EncodedPacket> = self
             .audio
             .iter()
-            .filter(|p| p.generation == generation && p.pts_hns + p.duration_hns >= audio_start)
+            .filter(|p| p.generation == generation && p.pts_hns + p.duration_hns > audio_start && p.pts_hns < audio_end)
             .cloned()
             .collect();
 
@@ -531,6 +562,7 @@ pub fn default_output_dir() -> PathBuf {
 
 pub struct CaptureEngine {
     shared: Arc<SharedState>,
+    export: Mutex<()>,
     config: RwLock<RecorderConfig>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     audio: Mutex<Option<crate::media::audio::AudioCapture>>,
@@ -562,6 +594,7 @@ impl CaptureEngine {
         let cfg = RecorderConfig::default();
         Self {
             shared: Arc::new(SharedState::new(&cfg)),
+            export: Mutex::new(()),
             config: RwLock::new(cfg),
             worker: Mutex::new(None),
             audio: Mutex::new(None),
@@ -586,8 +619,13 @@ impl CaptureEngine {
         let frames = self.shared.frames_encoded.load(Ordering::Relaxed).max(1);
         let (w, h) = *self.shared.dimensions.read();
 
+        let state = *self.shared.state.read();
         EngineStats {
-            state: *self.shared.state.read(),
+            state: if state == EngineState::Buffering && self.export.is_locked() {
+                EngineState::Flushing
+            } else {
+                state
+            },
             encoder: self.shared.encoder.read().clone(),
             width: w,
             height: h,
@@ -634,6 +672,7 @@ impl CaptureEngine {
         {
             let mut ring = self.shared.ring.lock();
             *ring = RollingRingBuffer::new(cfg.buffer_seconds, ring_cap_mb(cfg.buffer_seconds, cfg.bitrate_kbps));
+            ring.set_privacy_gate(self.shared.privacy_gate.load(Ordering::Acquire));
         }
         *self.config.write() = cfg.clone();
         *self.shared.last_error.write() = None;
@@ -734,8 +773,11 @@ impl CaptureEngine {
 
     pub fn set_buffer_seconds(&self, seconds: u32) {
         let seconds = seconds.clamp(5, 600);
-        self.config.write().buffer_seconds = seconds;
-        self.shared.ring.lock().set_window(seconds);
+        let mut cfg = self.config.write();
+        cfg.buffer_seconds = seconds;
+        let mut ring = self.shared.ring.lock();
+        ring.hard_byte_cap = ring_cap_mb(seconds, cfg.bitrate_kbps) * 1024 * 1024;
+        ring.set_window(seconds);
     }
 
     /// Lets the running engine follow a folder change without a full restart.
@@ -749,6 +791,10 @@ impl CaptureEngine {
         self.config.write().output_subfolder = sub;
     }
 
+    pub fn privacy_gate(&self) -> bool {
+        self.shared.privacy_gate.load(Ordering::Acquire)
+    }
+
     /// Privacy mode: when `gate` turns on (no game focused), the ring history
     /// is dropped and the capture thread stops feeding the encoder, so the
     /// buffer can never hold desktop footage. Turning it off resumes capture
@@ -756,10 +802,9 @@ impl CaptureEngine {
     pub fn set_privacy_gate(&self, gate: bool) {
         // Store the gate BEFORE clearing: once the capture thread sees it, it
         // stops feeding the encoder, so nothing can be pushed after the clear.
+        let mut ring = self.shared.ring.lock();
         self.shared.privacy_gate.store(gate, Ordering::Release);
-        if gate {
-            self.shared.ring.lock().clear();
-        }
+        ring.set_privacy_gate(gate);
     }
 
     /// Live mix balance (0-100 each). The audio thread picks the new gains up
@@ -779,6 +824,8 @@ impl CaptureEngine {
             return Err(RecorderError::NotRunning);
         }
         let t0 = Instant::now();
+        let _export = self.export.try_lock()
+            .ok_or_else(|| RecorderError::Other("Save replay already in progress".into()))?;
         let cfg = self.config.read().clone();
 
         // --- critical section: pointer-copy snapshot only ---------------
@@ -797,19 +844,13 @@ impl CaptureEngine {
             .clone()
             .ok_or_else(|| RecorderError::Other("encoder header not ready yet".into()))?;
 
-        let prev_state = *self.shared.state.read();
-        self.shared.set_state(EngineState::Flushing);
-
-        let file_name = format!(
-            "ClipFlow_{}.mp4",
-            chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
-        );
         let out_dir = match &cfg.output_subfolder {
             Some(sub) => cfg.output_dir.join(sub),
             None => cfg.output_dir.clone(),
         };
-        let path = out_dir.join(&file_name);
         std::fs::create_dir_all(&out_dir)?;
+        let stem = format!("ClipFlow_{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
+        let (file_name, path) = reserve_replay_file(&out_dir, &stem)?;
 
         let duration_hns = match (video.first(), video.last()) {
             (Some(a), Some(b)) => (b.pts_hns + b.duration_hns - a.pts_hns).max(0),
@@ -817,10 +858,14 @@ impl CaptureEngine {
         };
 
         let has_audio = !audio.is_empty();
-        mux_packets_to_mp4(&path, &header, &video, &audio)?;
+        if let Err(error) = mux_packets_to_mp4(&path, &header, &video, &audio) {
+            if let Err(cleanup) = std::fs::remove_file(&path) {
+                log::warn!("Could not remove unfinished replay {}: {cleanup}", path.display());
+            }
+            return Err(error);
+        }
 
         let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        self.shared.set_state(prev_state);
 
         Ok(ClipWriteResult {
             path: path.to_string_lossy().to_string(),
@@ -833,6 +878,96 @@ impl CaptureEngine {
             fps: cfg.target_fps,
             has_audio,
         })
+    }
+}
+
+fn reserve_replay_file(dir: &Path, stem: &str) -> std::io::Result<(String, PathBuf)> {
+    for suffix in 0u64.. {
+        let name = if suffix == 0 { format!("{stem}.mp4") } else { format!("{stem}_{suffix}.mp4") };
+        let path = dir.join(&name);
+        match std::fs::OpenOptions::new().create_new(true).write(true).open(&path) {
+            Ok(_) => return Ok((name, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    fn packet(track: TrackKind, pts: i64, keyframe: bool, data: &Arc<[u8]>) -> EncodedPacket {
+        EncodedPacket {
+            track,
+            pts_hns: pts,
+            duration_hns: HNS_PER_SECOND / 60,
+            keyframe,
+            data: Arc::clone(data),
+            generation: 1,
+        }
+    }
+
+    #[test]
+    fn expanding_live_replay_preserves_three_minutes_at_ten_megabits() {
+        let engine = CaptureEngine::new();
+        engine.config.write().bitrate_kbps = 10_000;
+        engine.set_buffer_seconds(15);
+        let old_cap = engine.shared.ring.lock().hard_byte_cap;
+        engine.set_buffer_seconds(180);
+        let mut ring = engine.shared.ring.lock();
+        let data: Arc<[u8]> = Arc::from(vec![0; 10_000_000 / 8 / 60]);
+        for i in 0..(185 * 60 + 30) {
+            ring.push(packet(TrackKind::Video, i * HNS_PER_SECOND / 60, i % 60 == 0, &data));
+        }
+        assert!(ring.bytes() > old_cap && ring.bytes() <= ring.hard_byte_cap);
+        assert!((180.0..181.0).contains(&ring.span_seconds()));
+        let (snapshot, _) = ring.snapshot(None);
+        assert!(snapshot[0].keyframe);
+        assert!(Arc::ptr_eq(&snapshot[0].data, &data));
+    }
+
+    #[test]
+    fn audio_only_and_oversize_gops_stay_bounded_and_resume_on_keyframes() {
+        let mut ring = RollingRingBuffer::new(180, 1);
+        let payload: Arc<[u8]> = Arc::from(vec![0; 2048]);
+        for i in 0..2000 {
+            ring.push(packet(TrackKind::Audio, i * HNS_PER_SECOND / 50, true, &payload));
+        }
+        assert!(ring.audio.len() <= 11);
+        assert!(ring.snapshot(None).1.is_empty());
+        let large: Arc<[u8]> = Arc::from(vec![0; 1024 * 1024 + 1]);
+        ring.push(packet(TrackKind::Video, 0, true, &large));
+        ring.push(packet(TrackKind::Video, 100, false, &payload));
+        assert_eq!(ring.video_frames(), 0);
+        assert!(ring.bytes() <= ring.hard_byte_cap);
+        ring.push(packet(TrackKind::Video, 200, true, &payload));
+        assert_eq!(ring.video_frames(), 1);
+    }
+
+    #[test]
+    fn saving_twice_in_same_second_preserves_first_file_and_recovers_from_error() {
+        let unique = format!("clipflow-replay-test-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap());
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir(&dir).unwrap();
+        let (_, first) = reserve_replay_file(&dir, "ClipFlow_same_second").unwrap();
+        std::fs::write(&first, b"first saved replay").unwrap();
+        let (_, second) = reserve_replay_file(&dir, "ClipFlow_same_second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first saved replay");
+
+        let engine = CaptureEngine::new();
+        engine.shared.running.store(true, Ordering::Release);
+        engine.shared.set_state(EngineState::Buffering);
+        engine.config.write().output_dir = first.clone(); // an existing file is not an output directory
+        engine.shared.ring.lock().push(packet(TrackKind::Video, 0, true, &Arc::from([0])));
+        *engine.video_format.lock() = Some(VideoFormatHeader::default());
+        assert!(engine.flush_to_disk(None).is_err());
+        assert_eq!(engine.stats().state, EngineState::Buffering);
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(second).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }
 
@@ -1201,19 +1336,21 @@ mod win {
                 let in_view =
                     in_view.ok_or_else(|| RecorderError::Other("no vp input view".into()))?;
 
-                let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                     Enable: TRUE,
                     OutputIndex: 0,
                     InputFrameOrField: 0,
                     PastFrames: 0,
                     FutureFrames: 0,
-                    pInputSurface: std::mem::ManuallyDrop::new(Some(in_view.clone())),
+                    pInputSurface: std::mem::ManuallyDrop::new(Some(in_view)),
                     ..Default::default()
                 };
 
                 let result = self
                     .vcontext
-                    .VideoProcessorBlt(&self.processor, &self.out_view, 0, &[stream]);
+                    .VideoProcessorBlt(&self.processor, &self.out_view, 0, std::slice::from_ref(&stream));
+                // The Win32 struct has no destructor. Blt borrows the view.
+                std::mem::ManuallyDrop::drop(&mut stream.pInputSurface);
 
                 result.map_err(hr)
             }
@@ -1521,7 +1658,7 @@ mod win {
         }
 
         /// Drains every ready access unit into `sink`.
-        pub fn drain(&mut self, mut sink: impl FnMut(Vec<u8>, i64, i64, bool)) -> RResult<()> {
+        pub fn drain(&mut self, mut sink: impl FnMut(Arc<[u8]>, i64, i64, bool)) -> RResult<()> {
             unsafe {
                 if self.async_mode {
                     self.poll_events()?;
@@ -1567,16 +1704,7 @@ mod win {
                         .unwrap_or(HNS_PER_SECOND / self.fps.max(1) as i64);
                     let keyframe = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) == 1;
 
-                    let buffer = sample.ConvertToContiguousBuffer().map_err(hr)?;
-                    let mut ptr: *mut u8 = std::ptr::null_mut();
-                    let mut max_len = 0u32;
-                    let mut cur_len = 0u32;
-                    buffer
-                        .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
-                        .map_err(hr)?;
-                    let payload = std::slice::from_raw_parts(ptr, cur_len as usize).to_vec();
-                    let _ = buffer.Unlock();
-
+                    let payload = crate::media::copy_encoded_sample(&sample).map_err(hr)?;
                     sink(payload, pts, dur, keyframe);
                 }
             }
@@ -1989,17 +2117,11 @@ mod win {
                     continue 'outer;
                 }
 
-                // Frame pacing: sleep to the deadline, then spin the last 1 ms
-                // for jitter under 0.3 ms without burning a whole core.
+                // Windows Rust uses a high-resolution waitable timer for sleep.
+                // Keep an absolute deadline so scheduler jitter does not accrue.
                 let now = Instant::now();
                 if now < next_deadline {
-                    let remaining = next_deadline - now;
-                    if remaining > Duration::from_millis(2) {
-                        std::thread::sleep(remaining - Duration::from_millis(1));
-                    }
-                    while Instant::now() < next_deadline {
-                        std::hint::spin_loop();
-                    }
+                    std::thread::sleep(next_deadline - now);
                 }
                 next_deadline += frame_interval;
                 if Instant::now() > next_deadline + frame_interval * 4 {
@@ -2100,7 +2222,7 @@ mod win {
                             }
                             let pkt = EncodedPacket {
                                 track: TrackKind::Video,
-                                data: Arc::from(payload.into_boxed_slice()),
+                                data: payload,
                                 pts_hns: pts,
                                 duration_hns: dur,
                                 keyframe: key,

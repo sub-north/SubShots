@@ -80,6 +80,8 @@ impl AudioCapture {
 #[cfg(all(windows, not(feature = "headless-sim")))]
 mod imp {
     use super::*;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Media::Audio::*;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{
@@ -87,6 +89,7 @@ mod imp {
         COINIT_MULTITHREADED,
     };
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
 
     const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: windows::core::GUID =
         windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
@@ -98,9 +101,15 @@ mod imp {
         _rate: u32,
         float: bool,
         bits: u32,
+        ready: Option<OwnedHandle>,
+        signaled: bool,
     }
 
     unsafe fn open_endpoint(loopback: bool) -> windows::core::Result<Endpoint> {
+        open_endpoint_mode(loopback, true).or_else(|_| open_endpoint_mode(loopback, false))
+    }
+
+    unsafe fn open_endpoint_mode(loopback: bool, event_driven: bool) -> windows::core::Result<Endpoint> {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = enumerator.GetDefaultAudioEndpoint(
@@ -111,22 +120,22 @@ mod imp {
         let mix = client.GetMixFormat()?;
         let wf = &*mix;
 
-        let mut flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+        let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
         if loopback {
-            // Loopback streams cannot be event driven on all drivers; poll them.
-            flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+            flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+        }
+        if event_driven {
+            flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
         }
 
-        client.Initialize(
+        let initialized = client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             flags,
             20_0000, // 20 ms buffer in 100 ns units
             0,
             mix,
             None,
-        )?;
-
-        let capture: IAudioCaptureClient = client.GetService()?;
+        );
         let channels = wf.nChannels as u32;
         let rate = wf.nSamplesPerSec;
         let bits = wf.wBitsPerSample as u32;
@@ -140,8 +149,18 @@ mod imp {
             wf.wFormatTag == 3
         };
 
-        client.Start()?;
         CoTaskMemFree(Some(mix as *const std::ffi::c_void));
+        initialized?;
+        let capture: IAudioCaptureClient = client.GetService()?;
+        let ready = if event_driven {
+            let event = CreateEventW(None, false, false, None)?;
+            let owned = OwnedHandle::from_raw_handle(event.0);
+            client.SetEventHandle(event)?;
+            Some(owned)
+        } else {
+            None
+        };
+        client.Start()?;
 
         Ok(Endpoint {
             client,
@@ -150,7 +169,40 @@ mod imp {
             _rate: rate,
             float,
             bits,
+            ready,
+            signaled: false,
         })
+    }
+
+    // Drain both devices after either one signals. Stay on the old polling
+    // cadence until each device proves its event works (including old loopback
+    // drivers), then allow silence to sleep. Bound shutdown/retry latency.
+    unsafe fn wait_for_audio(mut endpoints: [Option<&mut Endpoint>; 2]) {
+        let mut handles = [HANDLE::default(); 2];
+        let mut count = 0;
+        let mut timeout = 64;
+        for ep in endpoints.iter().flatten() {
+            if !ep.signaled {
+                timeout = 8;
+            }
+            if let Some(ready) = ep.ready.as_ref() {
+                handles[count] = HANDLE(ready.as_raw_handle());
+                count += 1;
+            }
+        }
+        if count == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(timeout as u64));
+            return;
+        }
+        let result = WaitForMultipleObjects(&handles[..count], false, timeout);
+        let index = result.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        if let Some(handle) = handles[..count].get(index) {
+            for ep in endpoints.iter_mut().flatten() {
+                if ep.ready.as_ref().is_some_and(|ready| ready.as_raw_handle() == handle.0) {
+                    ep.signaled = true;
+                }
+            }
+        }
     }
 
     unsafe fn drain_endpoint(ep: &Endpoint, out: &mut Vec<f32>, qpc_first: &mut Option<i64>) {
@@ -180,7 +232,7 @@ mod imp {
             {
                 return;
             }
-            if qpc_first.is_none() && qpc != 0 {
+            if qpc_first.is_none() && qpc != 0 && flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
                 *qpc_first = Some(qpc as i64);
             }
 
@@ -273,7 +325,7 @@ mod imp {
             &self,
             pcm: &[i16],
             pts_hns: i64,
-            mut sink: impl FnMut(Vec<u8>, i64, i64),
+            mut sink: impl FnMut(Arc<[u8]>, i64, i64),
         ) -> windows::core::Result<()> {
             let bytes = pcm.len() * 2;
             let buffer = MFCreateMemoryBuffer(bytes as u32)?;
@@ -300,30 +352,31 @@ mod imp {
 
                 let mut out = [MFT_OUTPUT_DATA_BUFFER {
                     dwStreamID: 0,
-                    pSample: std::mem::ManuallyDrop::new(Some(out_sample.clone())),
+                    pSample: std::mem::ManuallyDrop::new(Some(out_sample)),
                     dwStatus: 0,
                     pEvents: std::mem::ManuallyDrop::new(None),
                 }];
 
-                match self.transform.ProcessOutput(0, &mut out, &mut status) {
+                let result = self.transform.ProcessOutput(0, &mut out, &mut status);
+                // Take both COM pointers before any return, including the
+                // normal NEED_MORE_INPUT result at the end of each drain.
+                let sample = std::mem::ManuallyDrop::take(&mut out[0].pSample);
+                let _events = std::mem::ManuallyDrop::take(&mut out[0].pEvents);
+                match result {
                     Ok(()) => {}
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
                     Err(e) => return Err(e),
                 }
 
+                let Some(out_sample) = sample else { break };
                 let t = out_sample.GetSampleTime().unwrap_or(pts_hns);
                 let d = out_sample.GetSampleDuration().unwrap_or(duration);
-                let contiguous = out_sample.ConvertToContiguousBuffer()?;
-                let mut p: *mut u8 = std::ptr::null_mut();
-                let mut cur = 0u32;
-                contiguous.Lock(&mut p, None, Some(&mut cur))?;
-                let payload = std::slice::from_raw_parts(p, cur as usize).to_vec();
-                let _ = contiguous.Unlock();
+                let payload = crate::media::copy_encoded_sample(&out_sample)?;
                 if !payload.is_empty() {
                     sink(payload, t, d);
                 }
-                let _ = std::mem::ManuallyDrop::take(&mut out[0].pSample);
             }
+            Ok(())
         }
     }
 
@@ -378,13 +431,15 @@ mod imp {
             let mut loopback: Option<Endpoint> = None;
             let mut microphone: Option<Endpoint> = None;
             let mut encoder: Option<AacEncoder> = None;
-            let mut last_attempt = std::time::Instant::now();
+            let mut last_attempt = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
             let mut freq = 0i64;
             let _ = QueryPerformanceFrequency(&mut freq);
             let mut origin = 0i64;
             let _ = QueryPerformanceCounter(&mut origin);
             let freq = if freq == 0 { HNS_PER_SECOND } else { freq };
+            // WASAPI GetBuffer already expresses QPC positions in 100 ns units.
+            let origin_hns = (origin as i128 * HNS_PER_SECOND as i128 / freq as i128) as i64;
 
             // AAC-LC frames are 1024 samples; feed the MFT in exact multiples.
             const FRAME_SAMPLES: usize = 1024 * CHANNELS as usize;
@@ -393,8 +448,27 @@ mod imp {
             let mut pcm = Vec::<i16>::with_capacity(FRAME_SAMPLES);
             let mut samples_written: i64 = 0;
             let mut qpc_first: Option<i64> = None;
+            let mut last_privacy_epoch = ring.lock().privacy_epoch();
 
             while !stop.load(Ordering::Acquire) {
+                let privacy_epoch = ring.lock().privacy_epoch();
+                if privacy_epoch != last_privacy_epoch {
+                    // Releasing the endpoints discards unread packets. Replacing
+                    // the AAC transform also discards its delayed access units.
+                    loopback = None;
+                    microphone = None;
+                    encoder = None;
+                    pending.clear();
+                    mic_pending.clear();
+                    qpc_first = None;
+                    samples_written = 0;
+                    last_attempt = std::time::Instant::now() - std::time::Duration::from_secs(1);
+                    last_privacy_epoch = privacy_epoch;
+                }
+                if privacy_epoch % 2 != 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                }
                 // (Re)open endpoints every second until the device is free.
                 if last_attempt.elapsed() >= std::time::Duration::from_secs(1) {
                     last_attempt = std::time::Instant::now();
@@ -427,20 +501,37 @@ mod imp {
                     }
                 }
 
+                wait_for_audio([loopback.as_mut(), microphone.as_mut()]);
                 if loopback.is_none() && microphone.is_none() {
-                    // Nothing captured yet (device busy). Keep the thread alive
-                    // and keep retrying; the video side is unaffected.
-                    std::thread::sleep(std::time::Duration::from_millis(8));
                     continue;
                 }
 
-                let loopback_before = pending.len();
+                let mut packet_time = None;
+                let mut mic_time = None;
+                let mut loopback_before = pending.len();
                 if let Some(ep) = loopback.as_ref() {
-                    drain_endpoint(ep, &mut pending, &mut qpc_first);
+                    drain_endpoint(ep, &mut pending, &mut packet_time);
                 }
-                let mic_before = mic_pending.len();
+                let mut mic_before = mic_pending.len();
                 if let Some(ep) = microphone.as_ref() {
-                    drain_endpoint(ep, &mut mic_pending, &mut qpc_first);
+                    drain_endpoint(ep, &mut mic_pending, &mut mic_time);
+                }
+                if loopback.is_none() {
+                    packet_time = mic_time;
+                }
+                if let Some(stamp) = packet_time {
+                    let queued_frames = loopback_before as i64 / CHANNELS as i64;
+                    let expected = qpc_first.map(|first| first + (samples_written + queued_frames) * HNS_PER_SECOND / SAMPLE_RATE as i64);
+                    if expected.map_or(true, |expected| stamp.abs_diff(expected) > (HNS_PER_SECOND / 20) as u64) {
+                        // A silent endpoint can stop issuing packets. Resume
+                        // on its real capture clock when sound returns.
+                        pending.drain(..loopback_before);
+                        mic_pending.drain(..mic_before);
+                        loopback_before = 0;
+                        mic_before = 0;
+                        qpc_first = Some(stamp);
+                        samples_written = 0;
+                    }
                 }
 
                 // Apply the mix balance to the samples captured *this* loop
@@ -486,11 +577,10 @@ mod imp {
                     if pending.len() > FRAME_SAMPLES * 16 {
                         pending.drain(..pending.len() - FRAME_SAMPLES * 16);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(8));
                     continue;
                 };
 
-                let epoch = qpc_first.unwrap_or(origin);
+                let epoch = qpc_first.unwrap_or(origin_hns);
                 while pending.len() >= FRAME_SAMPLES {
                     pcm.clear();
                     pcm.extend(
@@ -499,17 +589,20 @@ mod imp {
                             .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
                     );
 
-                    let pts = ((epoch - origin) as i128 * HNS_PER_SECOND as i128 / freq as i128)
-                        as i64
+                    let pts = epoch - origin_hns
                         + samples_written * HNS_PER_SECOND / SAMPLE_RATE as i64;
                     samples_written += 1024;
 
                     let gen = generation.load(Ordering::Acquire);
                     let ring_ref = &ring;
                     let _ = enc.encode(&pcm, pts, |payload, t, d| {
-                        ring_ref.lock().push(EncodedPacket {
+                        let mut ring = ring_ref.lock();
+                        if ring.privacy_epoch() != privacy_epoch {
+                            return;
+                        }
+                        ring.push(EncodedPacket {
                             track: TrackKind::Audio,
-                            data: Arc::from(payload.into_boxed_slice()),
+                            data: payload,
                             pts_hns: t,
                             duration_hns: d,
                             keyframe: true,
@@ -518,7 +611,6 @@ mod imp {
                     });
                 }
 
-                std::thread::sleep(std::time::Duration::from_millis(8));
             }
 
             if let Some(ep) = loopback.as_ref() {
