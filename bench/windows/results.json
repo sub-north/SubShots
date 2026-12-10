@@ -1,0 +1,659 @@
+{
+  "schema_version": 1,
+  "captured_date": "2026-12-10",
+  "host": {
+    "os": "Windows",
+    "cpu": "Intel Core i9-14900KF",
+    "gpu": "GeForce RTX 4070 Ti SUPER",
+    "driver": "621.40"
+  },
+  "conditions": {
+    "capture": "3440x1440, 60 FPS target, H.264 hardware encoding except the HEVC notification check, 10 Mb/s target, system audio on, microphone off",
+    "subclips_resource_window": "10–58 s. CPU is process-tree CPU seconds per elapsed second. RAM is summed process working set.",
+    "gpu": "Device medians include compositor and motion workload. Windows recorder-engine percentages are per-process counter deltas. Zero-valued engines omitted; null means unmeasured.",
+    "moving": "Movement of at least two detected bars. Counts include the first frame of each clip. Third-party reference uses the original motion analyzer.",
+    "full_buffer": "Median of observations from 180 to under 190 s before export. Peak covers the entire run.",
+    "medal": "Saved earlier co-recording with debug ClipFlow on the same machine. Current standalone trials differ in recorder concurrency, foreground state and actual source cadence. No matched Medal memory, CPU or GPU conclusion.",
+    "quality": "Only shared unique IDs with a matching barcode and geometry of all four synthetic bars. Flat patch errors use alternative matrix/range assumptions. Does not cover natural imagery.",
+    "encoder": "FFmpeg decode, D3D11 upload and hardware encode. Rotated three-run test, 240 identical 3440x1440 frames, 60 FPS, NV12, CBR 10 Mb/s, GOP 120 and zero B-frames.",
+    "blender": "Blender 5.2.1 LTS EEVEE on Vulkan. 1920x1080, 8 samples, 4 warmup and 72 timed frames. Offscreen workload, separate from a real game."
+  },
+  "recording_trials": [
+    {
+      "source": "batch1-matched-control",
+      "build": "subclips_fixed_0eba181",
+      "purpose": "Standalone reference release with Studio closed to the tray",
+      "buffer_s": 15,
+      "hud": false,
+      "video_codec": "h264",
+      "clips": 3,
+      "duration_s": 43.6,
+      "decoded": 2616,
+      "moving": 2588,
+      "repeated": 28,
+      "unclassified": 0,
+      "decoded_fps": 60.0,
+      "motion_fps": 59.3578,
+      "pts_gaps_gt_25ms": 0,
+      "nonincreasing_pts": 0,
+      "max_pts_gap_ms": 16.8,
+      "all_start_with_keyframe": true,
+      "video_mbps": 0.52813,
+      "source_present_fps": 225.60691,
+      "cpu_cores": 1.24508,
+      "median_working_set_mib": 748.94531,
+      "gpu_device_median_pct": {
+        "graphics_or_compute": 47.0,
+        "encoder": 9.0
+      },
+      "gpu_recorder_engine_pct": {
+        "Copy": 0.04139,
+        "VideoEncode": 19.70105,
+        "3D": 11.92029
+      },
+      "webview_processes_after_close": 7,
+      "webview_processes_after_reopen": 7,
+      "webview_processes_after_second_close": 7,
+      "recorder_webview_modules_after_close": [
+        "EmbeddedBrowserWebView.dll"
+      ],
+      "physical_hotkeys": false
+    },
+    {
+      "source": "batch1-final-tray",
+      "build": "intermediate_synchronous_trace",
+      "purpose": "Rejected candidate with a 600 ms timing gap during synchronous tracing",
+      "buffer_s": 15,
+      "hud": false,
+      "video_codec": "h264",
+      "clips": 3,
+      "duration_s": 46.14438,
+      "decoded": 2720,
+      "moving": 2720,
+      "repeated": 0,
+      "unclassified": 0,
+      "decoded_fps": 58.94542,
+      "motion_fps": 58.94542,
+      "pts_gaps_gt_25ms": 2,
+      "nonincreasing_pts": 0,
+      "max_pts_gap_ms": 600.15,
+      "all_start_with_keyframe": true,
+      "video_mbps": 0.52186,
+      "source_present_fps": 236.27995,
+      "cpu_cores": 0.04554,
+      "median_working_set_mib": 88.48438,
+      "gpu_device_median_pct": {
+        "graphics_or_compute": 33.5,
+        "encoder": 10.0
+      },
+      "gpu_recorder_engine_pct": {
+        "VideoEncode": 19.70078,
+        "3D": 0.41431
+      },
+      "webview_processes_after_close": 0,
+      "webview_processes_after_reopen": 6,
+      "webview_processes_after_second_close": 0,
+      "recorder_webview_modules_after_close": [],
+      "reopened_studio": {
+        "heartbeat": "buffering",
+        "pinned": true,
+        "saves": 3,
+        "clipCount": 3,
+        "trim_file_created": true
+      }
+    },
+    {
+      "source": "batch1-verified-tray",
+      "build": "batch1_release",
+      "purpose": "Physical hotkeys, Studio IPC and diagnostic trace",
+      "buffer_s": 15,
+      "hud": false,
+      "video_codec": "h264",
+      "clips": 3,
+      "duration_s": 46.56713,
+      "decoded": 2794,
+      "moving": 2768,
+      "repeated": 26,
+      "unclassified": 0,
+      "decoded_fps": 59.9994,
+      "motion_fps": 59.44106,
+      "pts_gaps_gt_25ms": 0,
+      "nonincreasing_pts": 0,
+      "max_pts_gap_ms": 17.617,
+      "all_start_with_keyframe": true,
+      "video_mbps": 0.54142,
+      "source_present_fps": 239.29446,
+      "cpu_cores": 0.07915,
+      "median_working_set_mib": 88.9375,
+      "gpu_device_median_pct": {
+        "graphics_or_compute": 33.5,
+        "encoder": 10.0
+      },
+      "gpu_recorder_engine_pct": {
+        "VideoEncode": 20.07011,
+        "3D": 0.42016
+      },
+      "webview_processes_after_close": 0,
+      "webview_processes_after_reopen": 6,
+      "webview_processes_after_second_close": 0,
+      "recorder_webview_modules_after_close": [],
+      "physical_hotkeys": true,
+      "trace_whole_reported_windows": {
+        "windows": 127,
+        "desktop_frames": 3830,
+        "reused_ticks": 48,
+        "submitted": 3878,
+        "encoded": 3876,
+        "skipped_reports": 0,
+        "max_report_window_ms": 517.01
+      },
+      "reopened_studio": {
+        "heartbeat": "buffering",
+        "pinned": true,
+        "saves": 3,
+        "clipCount": 3,
+        "trim_file_created": true,
+        "custom_folder_video": {
+          "http_status": 206,
+          "width": 3440,
+          "height": 1440,
+          "duration": 15.466817,
+          "contentRange": "bytes 1376256-1420204/1420205"
+        }
+      }
+    },
+    {
+      "source": "batch1-final-repeat",
+      "build": "batch1_release",
+      "purpose": "Repeat with quiet logging",
+      "buffer_s": 15,
+      "hud": false,
+      "video_codec": "h264",
+      "clips": 3,
+      "duration_s": 45.80062,
+      "decoded": 2748,
+      "moving": 2724,
+      "repeated": 24,
+      "unclassified": 0,
+      "decoded_fps": 59.99919,
+      "motion_fps": 59.47518,
+      "pts_gaps_gt_25ms": 0,
+      "nonincreasing_pts": 0,
+      "max_pts_gap_ms": 17.233,
+      "all_start_with_keyframe": true,
+      "video_mbps": 0.53454,
+      "source_present_fps": 238.41203,
+      "cpu_cores": 0.04618,
+      "median_working_set_mib": 94.87109,
+      "gpu_device_median_pct": {
+        "graphics_or_compute": 33.0,
+        "encoder": 10.0
+      },
+      "gpu_recorder_engine_pct": {
+        "VideoEncode": 20.09891,
+        "3D": 0.42158
+      },
+      "webview_processes_after_close": 0,
+      "webview_processes_after_reopen": 6,
+      "webview_processes_after_second_close": 0,
+      "recorder_webview_modules_after_close": [],
+      "physical_hotkeys": false
+    },
+    {
+      "source": "batch1-final-long",
+      "build": "batch1_release",
+      "purpose": "Detailed motion, 180 s replay, native HUD and A/V markers",
+      "buffer_s": 180,
+      "hud": true,
+      "video_codec": "h264",
+      "clips": 1,
+      "duration_s": 180.63343,
+      "decoded": 10838,
+      "moving": 10802,
+      "repeated": 36,
+      "unclassified": 0,
+      "decoded_fps": 59.99997,
+      "motion_fps": 59.80067,
+      "pts_gaps_gt_25ms": 0,
+      "nonincreasing_pts": 0,
+      "max_pts_gap_ms": 17.633,
+      "all_start_with_keyframe": true,
+      "video_mbps": 9.98942,
+      "source_present_fps": 237.4567,
+      "cpu_cores": 0.03715,
+      "median_working_set_mib": 131.93359,
+      "gpu_device_median_pct": {
+        "graphics_or_compute": 34.0,
+        "encoder": 11.0
+      },
+      "gpu_recorder_engine_pct": {
+        "VideoEncode": 20.55973,
+        "3D": 0.42072
+      },
+      "webview_processes_after_close": 0,
+      "webview_processes_after_reopen": 6,
+      "webview_processes_after_second_close": 0,
+      "recorder_webview_modules_after_close": [],
+      "physical_hotkeys": false,
+      "hud_capture_affinity_win32": 17,
+      "full_buffer_median_mib": 323.689453125,
+      "peak_working_set_mib": 553.65234375,
+      "audio_video": {
+        "audio_codec": "aac",
+        "channels": 2,
+        "sample_rate_hz": 48000,
+        "audio_duration_s": 180.615458,
+        "video_start_s": 0.0,
+        "audio_start_s": 0.0,
+        "paired_tone_minus_flash_ms": [
+          20.2,
+          20.1,
+          20.0,
+          20.3,
+          20.1,
+          20.2,
+          20.3,
+          20.3,
+          20.1
+        ],
+        "unmatched_audio": 0,
+        "unmatched_video": 0
+      }
+    },
+    {
+      "source": "batch1-final-notice",
+      "build": "batch1_release",
+      "purpose": "HEVC compatibility and visible notification on a windowed desktop; different motion coverage",
+      "buffer_s": 15,
+      "hud": false,
+      "video_codec": "hevc",
+      "clips": 3,
+      "duration_s": 47.0504,
+      "decoded": 2823,
+      "moving": 2428,
+      "repeated": 8,
+      "unclassified": 387,
+      "decoded_fps": 59.99949,
+      "motion_fps": 51.60424,
+      "pts_gaps_gt_25ms": 0,
+      "nonincreasing_pts": 0,
+      "max_pts_gap_ms": 17.534,
+      "all_start_with_keyframe": true,
+      "video_mbps": 1.78563,
+      "source_present_fps": 209.84307,
+      "cpu_cores": 0.07633,
+      "median_working_set_mib": 96.34961,
+      "gpu_device_median_pct": {
+        "graphics_or_compute": 32.0,
+        "encoder": 13.5
+      },
+      "gpu_recorder_engine_pct": {
+        "VideoEncode": 28.29334,
+        "3D": 0.42663
+      },
+      "webview_processes_after_close": 0,
+      "webview_processes_after_reopen": 6,
+      "webview_processes_after_second_close": 0,
+      "recorder_webview_modules_after_close": [],
+      "physical_hotkeys": false,
+      "source_frame_ids": {
+        "readable": 2823,
+        "changed_adjacent": 2812,
+        "repeated_adjacent": 8,
+        "backward_adjacent": 0,
+        "distinct_frames_including_first_per_clip": 2815,
+        "distinct_fps": 59.82946
+      },
+      "resource_caveat": "A CPU decode of the long H.264 trial overlapped the beginning. Resource readings from this HEVC notification test are descriptive only.",
+      "audio_codec": "aac",
+      "audio_channels": 2,
+      "audio_rate_hz": 48000
+    }
+  ],
+  "saved_medal_reference": {
+    "source": "medal-paired-2",
+    "recorded_utc": "2026-12-10T18:12:19.1679902Z",
+    "executable_sha256": null,
+    "executable_hash_status": "Not captured in the original trial",
+    "inputs": "Three saved desktop recordings. Medal and a debug ClipFlow were both recording.",
+    "clips": 3,
+    "duration_s": 45.49982,
+    "decoded": 2717,
+    "moving": 2717,
+    "repeated": 0,
+    "unclassified": 0,
+    "decoded_fps": 59.71453,
+    "motion_fps": 59.71453,
+    "pts_gaps_gt_25ms": 13,
+    "max_pts_gap_ms": 33.334,
+    "nonincreasing_pts": 0,
+    "median_working_set_mib": 1097.23,
+    "cpu_cores": 0.21465,
+    "gpu_recorder_engine_pct": null,
+    "source_present_fps": 225.53749,
+    "process_counts": [
+      9
+    ]
+  },
+  "paired_quality": {
+    "source": "batch1-verified-tray/reference-quality.json",
+    "common_unique_source_ids": 451,
+    "id_range": [
+      951,
+      11706
+    ],
+    "sample_rows": [
+      52,
+      180,
+      520,
+      880,
+      1200
+    ],
+    "subclips_minus_medal_edge_mae_percentage_points": {
+      "p05": -0.2437,
+      "median": 0.0,
+      "p95": 0.0337,
+      "lower": 118,
+      "tied": 285,
+      "higher": 48
+    },
+    "medal": {
+      "source_presents_sha256": "c78d6a43bcc8493dbf1e2d09238adf118e5ebf51250ca0ab9bea50bf0c2ccd6c",
+      "clip_sha256": [
+        "c6dd1b533c874a633c49d67bfa2d395edb2fe62ec3d2cfc6e5a113bffae74d62",
+        "34994c25a9b1a0458413c84b3c4592ecf6736f63dda883c82620736e0ce8fc59",
+        "cfa1c0c076df6f925c34a27f8d71504f7ee71772bb46ffd566734a6ee0e7bb9c"
+      ],
+      "decoded": 2717,
+      "strict_matches": 2273,
+      "unreadable_or_unlogged_id": 12,
+      "barcode_motion_mismatch": 432,
+      "unique_strict_ids": 2273,
+      "edge_luma_mae_pct": 0.0331,
+      "median_native_y_cb_cr": [
+        [
+          16.0,
+          128.0,
+          128.0
+        ],
+        [
+          76.0,
+          203.0,
+          116.0
+        ],
+        [
+          169.0,
+          66.0,
+          103.0
+        ],
+        [
+          108.0,
+          96.0,
+          195.0
+        ],
+        [
+          184.0,
+          47.0,
+          148.0
+        ]
+      ],
+      "flat_patch_rmse_8bit_codes": {
+        "bt709_limited": 0.2574,
+        "bt709_full": 7.9372,
+        "bt601_limited": 5.2635,
+        "bt601_full": 8.7713
+      }
+    },
+    "subclips": {
+      "source_presents_sha256": "1320a94c1d51ab30a82cd61ca5866a742ea17cfbda49e393f5788ccf6b4e50eb",
+      "clip_sha256": [
+        "848bd6e81a91ab28e7636bce347a4bc6232a7c65eec55a492163e911698c8c9f",
+        "a08de161144e9fdb450a39cbf800353a1e54a2d3ce56f634bc55fb0f7798a883",
+        "df61f84207119a3fc14282b74903684126c993894e75f83a8ab0138fb82e351c"
+      ],
+      "decoded": 2794,
+      "strict_matches": 2794,
+      "unreadable_or_unlogged_id": 0,
+      "barcode_motion_mismatch": 0,
+      "unique_strict_ids": 2768,
+      "edge_luma_mae_pct": 0.0185,
+      "median_native_y_cb_cr": [
+        [
+          16.0,
+          128.0,
+          128.0
+        ],
+        [
+          76.0,
+          203.0,
+          116.0
+        ],
+        [
+          169.0,
+          66.0,
+          103.0
+        ],
+        [
+          108.0,
+          96.0,
+          195.0
+        ],
+        [
+          184.0,
+          47.0,
+          148.0
+        ]
+      ],
+      "flat_patch_rmse_8bit_codes": {
+        "bt709_limited": 0.2574,
+        "bt709_full": 7.9372,
+        "bt601_limited": 5.2635,
+        "bt601_full": 8.7713
+      }
+    }
+  },
+  "encoder_medians": {
+    "h264_mf": {
+      "trials": 3,
+      "decoded_frames": 240,
+      "wall_median_s": 1.014,
+      "cpu_median_s": 1.969,
+      "peak_working_set_median_mib": 267.68359,
+      "container_mbps": 10.04704,
+      "ssim": 0.981159
+    },
+    "h264_nvenc": {
+      "trials": 3,
+      "decoded_frames": 240,
+      "wall_median_s": 1.083,
+      "cpu_median_s": 1.813,
+      "peak_working_set_median_mib": 429.55078,
+      "container_mbps": 9.71101,
+      "ssim": 0.983625
+    },
+    "av1_nvenc": {
+      "trials": 3,
+      "decoded_frames": 240,
+      "wall_median_s": 0.901,
+      "cpu_median_s": 1.828,
+      "peak_working_set_median_mib": 403.73047,
+      "container_mbps": 10.56929,
+      "ssim": 0.984719
+    }
+  },
+  "blender": {
+    "recorder_off": {
+      "build": null,
+      "trials": [
+        {
+          "source": "batch1-render-off-1",
+          "mean_ms": 79.08317,
+          "p50_ms": 79.03045,
+          "p95_ms": 83.75064,
+          "p99_ms": 92.47709,
+          "render_fps": 12.64492
+        },
+        {
+          "source": "batch1-render-off-2",
+          "mean_ms": 76.08916,
+          "p50_ms": 76.4315,
+          "p95_ms": 79.84337,
+          "p99_ms": 80.30782,
+          "render_fps": 13.14248
+        },
+        {
+          "source": "batch1-render-off-3",
+          "mean_ms": 76.94667,
+          "p50_ms": 77.21525,
+          "p95_ms": 81.28796,
+          "p99_ms": 83.23192,
+          "render_fps": 12.99601
+        }
+      ],
+      "median_run_mean_ms": 76.94667,
+      "median_run_fps": 12.99601,
+      "pooled_frames": {
+        "frames": 216,
+        "mean_ms": 77.373,
+        "p50_ms": 78.00505,
+        "p95_ms": 81.79802,
+        "p99_ms": 86.08732,
+        "render_fps": 12.92441
+      }
+    },
+    "reference": {
+      "build": "subclips_fixed_0eba181",
+      "trials": [
+        {
+          "source": "batch1-render-fixed-1",
+          "mean_ms": 85.37094,
+          "p50_ms": 87.09815,
+          "p95_ms": 91.09277,
+          "p99_ms": 93.81516,
+          "render_fps": 11.71359
+        },
+        {
+          "source": "batch1-render-fixed-2",
+          "mean_ms": 85.65563,
+          "p50_ms": 87.2022,
+          "p95_ms": 90.54797,
+          "p99_ms": 92.7117,
+          "render_fps": 11.67466
+        },
+        {
+          "source": "batch1-render-fixed-3",
+          "mean_ms": 87.3375,
+          "p50_ms": 87.74235,
+          "p95_ms": 97.12889,
+          "p99_ms": 101.63524,
+          "render_fps": 11.44984
+        }
+      ],
+      "median_run_mean_ms": 85.65563,
+      "median_run_fps": 11.67466,
+      "pooled_frames": {
+        "frames": 216,
+        "mean_ms": 86.12136,
+        "p50_ms": 87.2292,
+        "p95_ms": 95.66213,
+        "p99_ms": 98.65696,
+        "render_fps": 11.61152
+      }
+    },
+    "final": {
+      "build": "batch1_release",
+      "trials": [
+        {
+          "source": "batch1-final-render-1",
+          "mean_ms": 77.18415,
+          "p50_ms": 78.8636,
+          "p95_ms": 82.53148,
+          "p99_ms": 83.1935,
+          "render_fps": 12.95603
+        },
+        {
+          "source": "batch1-final-render-2",
+          "mean_ms": 77.46195,
+          "p50_ms": 78.416,
+          "p95_ms": 81.69164,
+          "p99_ms": 83.05879,
+          "render_fps": 12.90956
+        }
+      ],
+      "median_run_mean_ms": 77.32305,
+      "median_run_fps": 12.9328,
+      "pooled_frames": {
+        "frames": 144,
+        "mean_ms": 77.32305,
+        "p50_ms": 78.4974,
+        "p95_ms": 82.09711,
+        "p99_ms": 83.22237,
+        "render_fps": 12.93275
+      }
+    }
+  },
+  "native_notification": {
+    "source": "batch1-final-notice",
+    "build": "batch1_release",
+    "saved_clips": 3,
+    "decoded_banner": "ClipFlow Clip saved x ClipFlow 2026-12-10 19-48-30.mp4 • 15.7 s",
+    "confirmed_file": "ClipFlow_2026-12-10_19-48-30.mp4"
+  },
+  "subclips_release_executable_sha256": {
+    "subclips_fixed_0eba181": "f74799fecc153c83b395227447370d80cb9d65e034a1583abfd74b3eab18327f",
+    "intermediate_synchronous_trace": "f73f21fb196eb122f74319dffadeb845e039f229135808e2dc3ecaf1ec55c560",
+    "batch1_release": "e1c6dfe16ffa4bfbf0326581322d415c939c4443172f8c9c24375d0409296986"
+  },
+  "source_revisions": {
+    "subclips_fixed_0eba181": {
+      "commit": "0eba181",
+      "tag": "subclips-fixed"
+    },
+    "batch1_release": {
+      "commit": "37f61fc",
+      "tag": "subclips-b1-studio"
+    },
+    "intermediate_synchronous_trace": {
+      "commit": null,
+      "status": "Intermediate working-tree build; superseded"
+    }
+  },
+  "source_artifact_sha256": {
+    "batch1-codecs/av1_nvenc-summary.json": "1cc1834e098da81c58db0c937044cf22c904099e1c497df4732d73fbdd2a954c",
+    "batch1-codecs/h264_mf-summary.json": "05437bc98a79ddaeeb005923e9edaf409076743e1a068ed12390a4678029a925",
+    "batch1-codecs/h264_nvenc-summary.json": "dd6c9713a397913030f72dfb073e2ddab2028666363fbb220f56eb2c197bc4bc",
+    "batch1-final-long/executable.json": "69891ff4e64c724f1a4d55f8d59c45c961b7e0f0e6955457b149581656f0d072",
+    "batch1-final-long/metrics.json": "4500fdf0ce959edbbca2fabba6d5415fe7a1e2f9891ad199b06df415780720d6",
+    "batch1-final-notice/executable.json": "69891ff4e64c724f1a4d55f8d59c45c961b7e0f0e6955457b149581656f0d072",
+    "batch1-final-notice/lifecycle.json": "138d4c97abd4cc97a5bcc755ef6e81575f5c78cca76f5233d1c0727935688d0c",
+    "batch1-final-notice/metrics.json": "18855be62a0554a73ef17adb61ccd739c08ea3950e3469a986f0c607eb239647",
+    "batch1-final-notice/notification-ocr.json": "7302f82f770c58a607b4e5bc0ba94630845d2d5373f70fee3c20914a7309cab6",
+    "batch1-final-render-1/executable.json": "69891ff4e64c724f1a4d55f8d59c45c961b7e0f0e6955457b149581656f0d072",
+    "batch1-final-render-1/render.json": "044249c091dad0791f930081cf3b678e4d1023af79eb9559cefdeb12f3d754df",
+    "batch1-final-render-2/executable.json": "69891ff4e64c724f1a4d55f8d59c45c961b7e0f0e6955457b149581656f0d072",
+    "batch1-final-render-2/render.json": "7b3bda9072648051ce91cda98f7179e8eb8c449bdd98a17b92634611b4219217",
+    "batch1-final-repeat/executable.json": "63402357d0525f3763945df549565def41bfc72291dd339bb4a54bf3c8957604",
+    "batch1-final-repeat/metrics.json": "727f7d36f56eda1c1888d2c22043b1b484588e972512cd0cd1438b466a072d16",
+    "batch1-final-tray/executable.json": "9cdeb526f413cbf8d528c6594606c54ecc406cd0ba48cdd1517334ecbc85c758",
+    "batch1-final-tray/metrics.json": "2f1463a0ce1850564cc0725a41375c8dba4ae448348d5387a5a7872c239afc32",
+    "batch1-final-tray/studio-reopened.json": "063e7ef61efdb0d427ad89d5c8e65c1262499e3843724c61ac9b483665b31650",
+    "batch1-matched-control/executable.json": "c5c41430307133aa9ae41053f2af705ccbe379400970e228d34a053cded5ca70",
+    "batch1-matched-control/metrics.json": "ebd9910108f9fb2db94f511631447d880306a7c1a1675458547729ab4d990be2",
+    "batch1-render-fixed-1/executable.json": "c5c41430307133aa9ae41053f2af705ccbe379400970e228d34a053cded5ca70",
+    "batch1-render-fixed-1/render.json": "7874d738469803aa7769a310424c2bf7c11415b4c3e68789939344cde2797c25",
+    "batch1-render-fixed-2/executable.json": "c5c41430307133aa9ae41053f2af705ccbe379400970e228d34a053cded5ca70",
+    "batch1-render-fixed-2/render.json": "0a4b33fdbf20693b7c3132013efc7a3d04f57e4bebe890b5698ede05cf33f41f",
+    "batch1-render-fixed-3/executable.json": "c5c41430307133aa9ae41053f2af705ccbe379400970e228d34a053cded5ca70",
+    "batch1-render-fixed-3/render.json": "659c5356a7ce7e8b677546107b1176650cdf4acf8ee5903d1e0a4454496d66af",
+    "batch1-render-off-1/render.json": "d0e2d8b36e990ce72ef23b9fb3551410e7ca1fda1d0525c9fae4d34dffe1c0fe",
+    "batch1-render-off-2/render.json": "462dcf1c1dbc0004fc2c22a3b9172985d2972615239c20ce74d1cac4a097d918",
+    "batch1-render-off-3/render.json": "47253726118af658f42e1458c053169159b148612894b3756efd71d4cf53d60d",
+    "batch1-render-summary.json": "2f154d00435f30876ba32ecfbc1ee285f1fb6d8ca179c12cbe41d4de191197a1",
+    "batch1-verified-tray/executable.json": "69891ff4e64c724f1a4d55f8d59c45c961b7e0f0e6955457b149581656f0d072",
+    "batch1-verified-tray/metrics.json": "3854d50ede33d249defed9a763339791ca59a5495d35209268055a7d85ee4b1b",
+    "batch1-verified-tray/primary.stderr.log": "ec2e5a05acb4f590e8b33bda24a8c9e30bd95cb761548a77ddb2973d6f996288",
+    "batch1-verified-tray/reference-quality.json": "991d7397e649f0accc5e67c101f3ed2a362a0e89d91a569b28a2fb0b2dd74fda",
+    "batch1-verified-tray/studio-reopened.json": "710bb79e2ad9ef91507d609cc1ecf9a020d65188b3bd7e60eb95677a87796fa8",
+    "medal-paired-2/comparison.json": "ba98989db45e4938eacf857a3a04b13b1b220a9c4779704e95214e08c388ecc0"
+  }
+}
