@@ -16,6 +16,11 @@ export default defineConfig({
       "@": path.resolve(__dirname, "src"),
     },
   },
+  server: {
+    watch: {
+      ignored: ["**/src-tauri/target/**"],
+    },
+  },
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
