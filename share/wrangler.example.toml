@@ -1,0 +1,12 @@
+name = "subclips-player"
+main = "player.mjs"
+compatibility_date = "2026-06-01"
+workers_dev = true
+
+[[r2_buckets]]
+binding = "CLIPS"
+bucket_name = "replace-with-your-existing-private-bucket"
+
+[triggers]
+crons = ["17 * * * *"]
+

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import BufferStatusCard from "./components/BufferStatusCard";
 import ClipTrimmerModal from "./components/ClipTrimmerModal";
 import GalleryGrid from "./components/GalleryGrid";
+import Sharing from "./components/Sharing";
 import HudOverlay from "./components/HudOverlay";
 import ProfilesPanel from "./components/ProfilesPanel";
 import SettingsPanel from "./components/SettingsPanel";
@@ -1370,6 +1371,7 @@ export default function App() {
       <div className="bg-grid pointer-events-none absolute inset-0 opacity-60" />
 
       <TitleBar armed={armed} native={native} version={APP_VERSION} />
+      {native && <Sharing clips={clips} />}
 
       <main
         ref={mainRef}

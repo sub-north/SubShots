@@ -418,7 +418,7 @@ pub async fn authorize_clip_preview(app: AppHandle, path: String) -> Result<(), 
     }).await.map_err(|e| e.to_string())?
 }
 
-fn library_preview_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn library_preview_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
     // A draft/request may name an arbitrary file. Validate the actual target,
     // including junctions, before granting this Studio access to just that file.
     let root = root.canonicalize().map_err(|e| e.to_string())?;

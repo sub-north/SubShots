@@ -33,9 +33,13 @@ await new Promise((resolve, reject) => {
   socket.addEventListener("open", resolve, { once: true });
   socket.addEventListener("error", reject, { once: true });
 });
-async function exercise({ expected, target, phase, count }) {
+async function exercise({ expected, target, phase, count, checkSharing }) {
   const { core, event, window: windows } = window.__TAURI__;
   const settings = await core.invoke("get_settings");
+  if (checkSharing) {
+    const sharing = await core.invoke("share_action", {request:{action:"status"}});
+    if (typeof sharing.linked !== "boolean") throw Error("Sharing status IPC failed");
+  }
   if (settings.outputDir.replaceAll("/", "\\").toLowerCase() !== expected.toLowerCase())
     throw Error("Test profile mismatch");
   const stats = await core.invoke("get_engine_stats");
@@ -115,7 +119,7 @@ try {
       if (response.error || detail) reject(Error(detail?.exception?.description ?? JSON.stringify(response.error ?? detail)));
       else resolve(response.result.result.value);
     });
-    const args = { expected, target, phase, count: Number(count) };
+    const args = { expected, target, phase, count: Number(count), checkSharing: process.env.SUBCLIPS_TEST_SHARING_STATUS === "1" };
     socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {
       expression: `(${exercise.toString()})(${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true
     }}));
