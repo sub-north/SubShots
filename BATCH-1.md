@@ -11,39 +11,40 @@ The reference build is the local tag `subclips-fixed` at `0eba181`. Tests ran on
 | `subclips-b1-media-lifetime` | `1449db0` | Encoder activation, MMCSS cleanup and audio sample-rate handling |
 | `subclips-b1-capture-trace` | `c1902fb` | Nonblocking diagnostic output |
 | `subclips-b1-studio` | `37f61fc` | Tested application source with the disposable Studio, native HUD and shell notifications |
+| `subclips-b1-export` | `6fa309a` | Timestamp-interleaved native MP4 writes with sparse-audio support |
 | `subclips-batch1-verified` | Evidence commit | Same application source with benchmark procedures and measurements |
 
-The release executable tested from `src-tauri/target/desktop/release/clipflow.exe` has SHA-256 `E1C6DFE16FFA4BFBF0326581322D415C939C4443172F8C9C24375D0409296986`. A byte-identical copy is preserved under `src-tauri/target/subclips-diagnostics/batch1-verified-bin/clipflow.exe`. The control's SHA-256 is `F74799FECC153C83B395227447370D80CB9D65E034A1583ABFD74B3EAB18327F`. The integrated suite passed 48 Rust tests and 61 frontend tests. TypeScript and the production Vite build also passed.
+The final release executable at `src-tauri/target/desktop/release/clipflow.exe` has SHA-256 `160B8B7C7DE04A0DD6A3C10DA11D620DA5701B1D4300EE085BB630A3E9DE7A3E`. A byte-identical copy is preserved under `src-tauri/target/subclips-diagnostics/batch1-release/clipflow.exe`. The preceding Studio rollback had SHA-256 `E1C6DFE16FFA4BFBF0326581322D415C939C4443172F8C9C24375D0409296986`. Its preserved copy is in `batch1-verified-bin`. The original control's SHA-256 is `F74799FECC153C83B395227447370D80CB9D65E034A1583ABFD74B3EAB18327F`. The integrated suite passed 48 Rust tests and 61 frontend tests. TypeScript and the production Vite build also passed.
 
 ### Background recording comparison
 
-| Measure | Tagged Sub Clips control | Batch 1, physical shortcuts | Batch 1, clean repeat | Medal, saved run |
+| Measure | Tagged Sub Clips control | Final, physical shortcuts | Final, clean repeat | Medal, saved run |
 | --- | ---: | ---: | ---: | ---: |
 | Decoded FPS | 60.00 | 60.00 | 60.00 | 59.71 |
-| Distinct motion FPS | 59.36 | 59.44 | 59.48 | 59.71 |
+| Distinct motion FPS | 59.36 | 59.56 | 59.72 | 59.71 |
 | Timestamps more than 25 ms apart | 0 | 0 | 0 | 13 |
-| Process-tree CPU, logical cores | 1.245 | 0.079 | 0.046 | 0.215 |
-| Median process-tree working set | 748.95 MiB | 88.94 MiB | 94.87 MiB | 1,097.23 MiB |
+| Process-tree CPU, logical cores | 1.245 | 0.078 | 0.055 | 0.215 |
+| Median process-tree working set | 748.95 MiB | 89.22 MiB | 95.21 MiB | 1,097.23 MiB |
 | Process-tree 3D engine busy | 11.92% | 0.42% | 0.42% | Unmeasured |
-| Process-tree video encoder busy | 19.70% | 20.07% | 20.10% | Unmeasured |
+| Process-tree video encoder busy | 19.70% | 20.07% | 20.07% | Unmeasured |
 
-Each column represents three saved clips at the 15-second setting. The tagged control and both Batch 1 trials ran Sub Clips alone with Studio closed. The saved Medal sample was collected earlier with both recorders active. Resolution, target FPS, configured bitrate and motion design matched. The measured source rates were 225.61, 239.29, 238.41 and 225.54 presentations/s respectively. The comparison establishes an improvement over the Sub Clips control. For Medal, it provides a historical comparison under different recorder load. No new Medal trial was run.
+Each column represents three saved clips at the 15-second setting. The tagged control and both final trials ran Sub Clips alone with Studio closed. The saved Medal sample was collected earlier with both recorders active. Resolution, target FPS, configured bitrate and motion design matched. The measured source rates were 225.61, 238.51, 238.70 and 225.54 presentations/s respectively. The comparison establishes an improvement over the Sub Clips control. For Medal, it provides a historical comparison under different recorder load. No new Medal trial was run.
 
-The two Batch 1 runs decoded 5,542 frames in total. Motion changed on 5,492 frames and repeated on 50. There were zero unreadable motion transitions and zero nonincreasing timestamps. The clean repeat used the archived copy of the release without WebView debugging enabled. Windows’ per-process engine counters attribute GPU activity to the recorder tree. NVIDIA device-wide activity also includes the motion source and compositor.
+The two final runs decoded 5,509 frames in total. Motion changed on 5,476 frames and repeated on 33. There were zero unreadable motion transitions and zero nonincreasing timestamps. The clean repeat used the archived copy of the release without WebView debugging enabled. Windows’ per-process engine counters attribute GPU activity to the recorder tree. NVIDIA device-wide activity also includes the motion source and compositor.
 
 ### Windows functionality
 
 - Closing Studio while recording removed six WebView2 processes and the Studio host. Module enumeration found zero WebView2 DLLs in the recorder. Recording, tray activation and both registered shortcuts remained operational with one recorder process. A second launch exited successfully and reopened the primary recorder’s Studio. Closing it and reopening it via the tray repeated the teardown.
 - Under the default key bindings, three actual Windows `Alt+C` presses wrote exactly three replays. Two `Alt+Shift+C` presses disarmed and rearmed once each. The primary logged both successful registrations. The previous reproduction and conflicting-registration logs are in [the baseline report](BASELINE.md).
 - The reopened Studio received live telemetry, restored its pin, and returned all three files and their session counters. Its actual video player decoded a 3440×1440 clip from a custom output folder. The local asset handler returned HTTP 206 byte ranges. Thumbnail generation, preview, and trimming a completed copy all succeeded.
-- The normal Windows desktop showed a shell notification with the exact previous filename, verified from the next captured image using Windows OCR. A prior A/B using identical H.264 settings and two tiled foreground windows found no visible popup in the same samples from the tagged control. The HEVC/AAC test decoded all 2,823 pictures at 60.00 FPS, with 59.83 distinct source IDs/s and zero timestamp gaps over 25 ms. All frame IDs were readable. The independent bar classifier could not classify 387 transitions in this windowed notification scene. A fullscreen source invoked Windows’ quiet policy and still updated the existing tray tooltip.
-- On 451 source IDs shared by the verified run and the saved Medal clips, the mean absolute luma error on the moving vertical edges was 0.0185% of local contrast for Sub Clips and 0.0331% for Medal. Of those paired IDs, Sub Clips measured lower on 118, equal on 285 and higher on 48. Median flat-color errors were identical. The spatial checks accepted 2,794/2,794 Sub Clips frames and 2,273/2,717 Medal frames. See the exact selection criteria and excluded-frame counts in [the results](bench/windows/results.json). These eight sampled rows characterize the synthetic test pattern.
+- The normal Windows desktop showed a shell notification with the exact previous filename, verified from the next captured image using Windows OCR. A prior A/B using identical H.264 settings and two tiled foreground windows found no visible popup in the same samples from the tagged control. The final HEVC/AAC test decoded all 2,828 pictures at 60.00 FPS, with 59.24 distinct source IDs/s and zero timestamp gaps over 25 ms. All frame IDs were readable and the independent bar classifier agreed. The first of the three clips overlapped the offline H.264 decoder. A fullscreen source invoked Windows’ quiet policy and still updated the existing tray tooltip.
+- On 551 source IDs shared by the final H.264 run and the saved Medal clips, the mean absolute luma error on the moving vertical edges was 0.0143% of local contrast for Sub Clips and 0.0385% for Medal. Of those paired IDs, Sub Clips measured lower on 161, equal on 317 and higher on 73. Median flat-color errors were identical. The spatial checks accepted 2,750/2,750 Sub Clips frames and 2,273/2,717 Medal frames. See the exact selection criteria and excluded-frame counts in [the results](bench/windows/results.json). These eight sampled rows characterize the synthetic test pattern.
 
 ### Three-minute replay at the target bitrate
 
-With the native HUD visible and the high-detail source presenting at 237.46 Hz, the recording measured 180.633433 s and 9.9894 Mb/s H.264. It began on a keyframe, decoded to 10,838 pictures and showed distinct motion on 10,802. The other 36 repeated. All timestamps increased, with a maximum interval of 17.633 ms. The NVIDIA driver independently reported 60 FPS at 3440×1440 for the recorder PID. Windows reported capture exclusion (affinity `0x11`) on the native HUD.
+The final release exported 180.416867 s at 9.9938 Mb/s H.264. It began on a keyframe, decoded to 10,825 pictures at **60.00 FPS** and showed distinct motion on 10,780 pictures (**59.75 motion FPS**). The other 45 repeated. All timestamps increased, with a maximum interval of 17.284 ms. The source presented at 238.95 Hz. The NVIDIA driver independently reported 60 FPS at 3440×1440 for the recorder PID. Windows reported capture exclusion (affinity `0x11`) on the visible native HUD.
 
-The 48 kHz stereo AAC stream lasted 180.615458 s. Nine flashes and nine two-tone loopback pulses matched, with audio onsets 20.0–20.3 ms behind the visual onsets. The audio detector samples in 20 ms windows. At full depth the recorder's median working set was 323.69 MiB. Sampling during the 230,057,474-byte MP4 save caught a peak of 553.65 MiB, returning to about 333 MiB afterward. The hotkey-to-saved log interval was 453 ms.
+The final 48 kHz stereo AAC stream lasted 180.399062 s. All nine flashes matched a two-tone loopback pulse, with audio onset ranging from 3.6 ms early to 36.6 ms late (median 16.4 ms late). The audio detector samples in 20 ms windows. At full depth the recorder's median working set was 323.61 MiB. The prior Studio rollback also delivered full-length replays at the target bitrate, including a 180.633433 s, 10,838-frame trial at 59.80 motion FPS. Peak export memory on the two builds is compared below.
 
 ### Rendering under capture
 
@@ -54,8 +55,9 @@ Blender 5.2.1 LTS rendered a rotating factory scene through Vulkan EEVEE at 1920
 | Recorder off | 3 | 77.37 ms | 78.01 ms | 81.80 ms | 86.09 ms |
 | `subclips-fixed` | 3 | 86.12 ms | 87.23 ms | 95.66 ms | 98.66 ms |
 | `subclips-b1-studio` | 2 | 77.32 ms | 78.50 ms | 82.10 ms | 83.22 ms |
+| `subclips-b1-export` (final) | 2 | 77.13 ms | 78.59 ms | 81.51 ms | 82.57 ms |
 
-The final two run means were 77.18 and 77.46 ms. The recorder-off means ranged from 76.09 to 79.08 ms. Closing the new Studio reduced mean render time by 10.2% versus the tagged control. Its 0.05 ms difference from the recorder-off mean was smaller than the run-to-run variation. This measures an offscreen rendering workload on one NVIDIA GPU. The saved Medal trial did not include this workload, game frametimes or per-engine GPU counters. AMD and Intel hardware were not available for live validation.
+The final two run means were 76.46 and 77.80 ms. The recorder-off means ranged from 76.09 to 79.08 ms. The final build reduced mean render time by 10.4% versus the tagged control. Its 0.24 ms difference from the recorder-off mean was smaller than the run-to-run variation. This measures an offscreen rendering workload on one NVIDIA GPU. The saved Medal trial did not include this workload, game frametimes or per-engine GPU counters. AMD and Intel hardware were not available for live validation.
 
 ## Decisions and alternatives
 
@@ -85,6 +87,22 @@ These are FFmpeg process measurements including decode and upload. AV1 had the s
 
 The ring allocates compressed data as frames arrive. A three-minute window at a sustained 10 Mb/s contains about 215 MiB of video payload before audio and bookkeeping. The 350 MiB cap measured in the resize test is a limit on retained packet bytes. The working-set samples measure the whole process, including the encoder, Windows allocations and resident pages.
 
+### MP4 export memory
+
+A standalone Windows Media Foundation experiment read the finished 230 MB H.264/AAC recording into shared compressed packets. Each fresh process used the recorder's native MP4 writer. A 1 ms sampler measured working set and private commit starting after the packets were loaded. Three trials per option rotated order within each series.
+
+| Writer input order and flow control | Median extra working set | Median extra private commit | Median save |
+| --- | ---: | ---: | ---: |
+| Original, all video then all audio | 230.30 MiB | 231.37 MiB | 455 ms |
+| Interleaved by timestamp, same flow control | 163.04 MiB | 163.88 MiB | 428 ms |
+| Interleaved repeat in second series | 151.29 MiB | 151.79 MiB | 372 ms |
+| Interleaved, custom queue limit with timeout | 132.92 MiB | 133.10 MiB | 406 ms |
+| Interleaved, default Windows backpressure | 66.26 MiB | 65.65 MiB | 409 ms |
+
+All 15 outputs preserved every compressed video and audio packet, codec configuration, keyframe index, presentation timestamp, decode timestamp and sample duration. Default Windows backpressure timed out with audio starting late, ending early or containing a long silence. Video-only and continuous AAC succeeded. The custom limiter reached its timeout when the queue stopped advancing. The selected timestamp-ordered writer also preserved packet content and timing on all six discontinuity fixtures, including 100 ms audio lead and lag. Individual timings varied, including an 844 ms outlier for the interleaved writer. [Microsoft Sink Writer flow control](https://learn.microsoft.com/en-us/windows/win32/api/mfreadwrite/nf-mfreadwrite-imfsinkwriter-writesample) · [Signalling stream gaps](https://learn.microsoft.com/en-us/windows/win32/api/mfreadwrite/nf-mfreadwrite-imfsinkwriter-sendstreamtick)
+
+The live Windows A/B used the same three-minute high-detail source, HUD, H.264/AAC configuration and an eight-second sampling window covering the save. It captured 514 and 517 samples respectively, about one every 15.5 ms. Each output was about 230 MB. Total process working set peaked at **557.04 MiB** for the Studio rollback and **482.84 MiB** for the final writer. Peak private commit fell from 615.84 to 540.60 MiB. Dispatch-to-saved time was 537 and 444 ms respectively. These are individual live saves, supplemented by the repeated native writer trials above.
+
 ## Reuse and licences
 
 - The application retains its MIT licence and upstream copyright notice. It uses Tauri, Wry, windows-rs and tempfile under their MIT or Apache-2.0 terms. PNG export now uses the already-locked tempfile crate directly for atomic replacement. The implementation calls Windows system APIs supplied by the OS. [Project licence](LICENSE) · [Tauri](https://github.com/tauri-apps/tauri#licenses) · [Wry](https://github.com/tauri-apps/wry#license) · [windows-rs](https://github.com/microsoft/windows-rs#license) · [tempfile](https://github.com/Stebalien/tempfile)
@@ -92,6 +110,8 @@ The ring allocates compressed data as frames arrive. A three-minute window at a 
 - FFmpeg, FFprobe and Blender are external test tools. None are linked or distributed with the recorder. FFmpeg's applicable licence depends on the selected build options. NVIDIA's permissive notice for the NVENC header applies specifically to that header. The application ships no NVIDIA SDK code or new codec binaries. [FFmpeg legal information](https://ffmpeg.org/legal.html) · [NVENC header notice](https://github.com/FFmpeg/nv-codec-headers/blob/master/include/ffnvcodec/nvEncodeAPI.h) · [Blender licence](https://www.blender.org/about/license/)
 
 ## Reproducing the recording checks
+
+The versioned [measurement summary](bench/windows/results.json) contains compact results, build fingerprints and raw evidence digests. On the test machine, the corresponding trial directories, completed MP4s, Windows process counters and logs are under `src-tauri/target/subclips-diagnostics/`. The earlier Medal recordings are identified there by their saved evidence and hashes.
 
 From the repository root on a Windows desktop, build the embedded production frontend before the Rust executable. The runner starts a dedicated profile, closes its Studio, saves from the background, verifies its second launch and checks the registered shortcut dispatcher. The default test sends messages to the trial's own windows. The source draws a frame ID and moves independent bars on every desktop presentation.
 
@@ -114,6 +134,7 @@ Add `-DetailedMotion` to introduce a deterministic 768×200 noise patch, raising
 
 ```powershell
 python bench/windows/encoders.py src-tauri/target/trials/encoder-comparison --ffmpeg-dir C:/Tools/ffmpeg/bin
+python bench/windows/mux.py path/to/finished-180s-h264-aac.mp4 src-tauri/target/trials/mux-comparison --ffprobe C:/Tools/ffmpeg/bin/ffprobe.exe
 python bench/windows/quality.py --help
 ./bench/windows/run-offscreen-render.ps1 -Trial src-tauri/target/trials/render-off -Frames 72
 ./bench/windows/tray-replay.ps1 -Executable $exe -Trial src-tauri/target/trials/render-recorder -RenderProbe -RenderFrames 72 -ExpectIsolation
