@@ -730,7 +730,6 @@ impl CaptureEngine {
                 // The capture thread must never be starved by the game, but it
                 // must also never starve the game: "above normal" is the sweet
                 // spot measured across NVENC/AMF/QSV on 6-16 core parts.
-                set_thread_priority_above_normal();
                 capture_thread_main(shared, thread_cfg, fmt);
             })
             .map_err(|e| RecorderError::Other(format!("failed to spawn capture thread: {e}")))?;
@@ -944,6 +943,27 @@ mod replay_tests {
         assert!(ring.bytes() <= ring.hard_byte_cap);
         ring.push(packet(TrackKind::Video, 200, true, &payload));
         assert_eq!(ring.video_frames(), 1);
+    }
+
+    #[test]
+    fn privacy_transitions_invalidate_delayed_audio_and_clear_both_tracks() {
+        let mut ring = RollingRingBuffer::new(180, 1);
+        let data = Arc::from([0; 8]);
+        let initial = ring.privacy_epoch();
+        ring.push(packet(TrackKind::Video, 0, true, &data));
+        ring.push(packet(TrackKind::Audio, 0, true, &data));
+        ring.set_privacy_gate(true);
+        ring.push(packet(TrackKind::Audio, 10, true, &data));
+        ring.push(packet(TrackKind::Video, 10, true, &data));
+        assert_eq!(ring.bytes(), 0);
+        let paused = ring.privacy_epoch();
+        ring.set_privacy_gate(true);
+        assert_eq!(paused, ring.privacy_epoch());
+        ring.set_privacy_gate(false);
+        assert_ne!(initial, ring.privacy_epoch());
+        assert_eq!(ring.privacy_epoch() % 2, 0);
+        ring.push(packet(TrackKind::Video, 20, true, &data));
+        assert!(ring.snapshot(None).1.is_empty());
     }
 
     #[test]
@@ -1413,9 +1433,16 @@ mod win {
                 .map_err(hr)?;
 
                 let mut chosen: Option<(IMFActivate, String)> = None;
-                if count > 0 && !activates.is_null() {
-                    let slice = std::slice::from_raw_parts(activates, count as usize);
-                    for act in slice.iter().flatten() {
+                if !activates.is_null() {
+                    let entries = std::slice::from_raw_parts_mut(activates, count as usize);
+                    // MFTEnumEx transfers a COM reference for every entry as
+                    // well as ownership of the separately allocated array.
+                    let first = entries.iter_mut().find_map(Option::take);
+                    std::ptr::drop_in_place(entries);
+                    windows::Win32::System::Com::CoTaskMemFree(Some(
+                        activates as *const std::ffi::c_void,
+                    ));
+                    if let Some(act) = first {
                         let mut name = PWSTR::null();
                         let mut len = 0u32;
                         let friendly = if act
@@ -1430,13 +1457,8 @@ mod win {
                         } else {
                             "Hardware Encoder".to_string()
                         };
-                        if chosen.is_none() {
-                            chosen = Some((act.clone(), friendly));
-                        }
+                        chosen = Some((act, friendly));
                     }
-                    windows::Win32::System::Com::CoTaskMemFree(Some(
-                        activates as *const std::ffi::c_void,
-                    ));
                 }
 
                 // 2. Software fallback keeps ClipFlow usable on old iGPUs; it is
@@ -1984,7 +2006,18 @@ mod win {
         }
     }
 
-    pub(super) fn boost_thread() {
+    struct MmcssRegistration(HANDLE);
+
+    impl Drop for MmcssRegistration {
+        fn drop(&mut self) {
+            unsafe {
+                // MMCSS requires this call on the thread that registered.
+                let _ = AvRevertMmThreadCharacteristics(self.0);
+            }
+        }
+    }
+
+    fn boost_thread() -> Option<MmcssRegistration> {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         }
@@ -1993,17 +2026,17 @@ mod win {
         unsafe {
             let mut task_index = 0u32;
             let class: Vec<u16> = "Capture\0".encode_utf16().collect();
-            let h: HANDLE = AvSetMmThreadCharacteristicsW(
+            AvSetMmThreadCharacteristicsW(
                 PCWSTR(class.as_ptr()),
                 &mut task_index,
             )
-            .unwrap_or_default();
-            let _ = h; // released implicitly at process exit
+            .ok()
+            .map(MmcssRegistration)
         }
     }
 
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+    use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW};
 
     // ------------------------------------------------------- capture loop
     pub(super) fn capture_loop(
@@ -2011,6 +2044,7 @@ mod win {
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
     ) {
+        let _mmcss = boost_thread();
         let _session = match MfSession::new() {
             Ok(s) => s,
             Err(e) => {
@@ -2308,7 +2342,6 @@ mod sim {
         18 * 1024 * 1024
     }
 
-    pub(super) fn boost_thread() {}
 
     pub(super) fn mux(
         path: &Path,
@@ -2437,10 +2470,6 @@ fn mux_packets_to_mp4(
 
 pub fn process_rss_bytes() -> u64 {
     platform::rss_bytes()
-}
-
-fn set_thread_priority_above_normal() {
-    platform::boost_thread();
 }
 
 // ---------------------------------------------------------------------------

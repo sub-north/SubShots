@@ -98,7 +98,6 @@ mod imp {
         client: IAudioClient,
         capture: IAudioCaptureClient,
         channels: u32,
-        _rate: u32,
         float: bool,
         bits: u32,
         ready: Option<OwnedHandle>,
@@ -118,9 +117,16 @@ mod imp {
         )?;
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let mix = client.GetMixFormat()?;
-        let wf = &*mix;
+        let wf = &mut *mix;
 
         let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+        if wf.nSamplesPerSec != SAMPLE_RATE {
+            // Keep the endpoint's sample/channel representation and let the
+            // Windows shared-mode mixer resample to the AAC clock.
+            wf.nSamplesPerSec = SAMPLE_RATE;
+            wf.nAvgBytesPerSec = SAMPLE_RATE * u32::from(wf.nBlockAlign);
+            flags |= AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        }
         if loopback {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
@@ -137,7 +143,6 @@ mod imp {
             None,
         );
         let channels = wf.nChannels as u32;
-        let rate = wf.nSamplesPerSec;
         let bits = wf.wBitsPerSample as u32;
 
         // Determine sample encoding (mix format is virtually always 32-bit float).
@@ -166,7 +171,6 @@ mod imp {
             client,
             capture,
             channels,
-            _rate: rate,
             float,
             bits,
             ready,
