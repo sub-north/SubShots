@@ -7,6 +7,8 @@ pub mod clipmeta;
 pub mod commands;
 pub mod foreground;
 pub mod hotkeys;
+#[cfg(windows)]
+mod instance;
 pub mod media;
 pub mod power;
 pub mod settings;
@@ -33,6 +35,27 @@ pub fn run() {
     .format_timestamp_millis()
     .init();
 
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let _instance_guard = {
+        let title = &context
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|window| window.label == "main")
+            .expect("ClipFlow requires a main window")
+            .title;
+        match instance::open(title) {
+            Ok(Some(guard)) => guard,
+            Ok(None) => return,
+            Err(e) => {
+                log::error!("[clipflow] could not secure single-instance startup: {e}");
+                return;
+            }
+        }
+    };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -55,8 +78,6 @@ pub fn run() {
                 })
                 .build(),
         )
-        // Second instance ⇒ just surface the existing window; ClipFlow is a
-        // single-instance app by design (one buffer, one encoder session).
         .manage(AppState::new())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -93,7 +114,7 @@ pub fn run() {
             }
 
             if let Err(e) = hotkeys::register_all(&handle, &save_key, &toggle_key) {
-                log::warn!("[clipflow] hotkey registration: {e}");
+                log::warn!("[clipflow] PID {} hotkey registration: {e}", std::process::id());
                 let h = handle.clone();
                 let msg = e.clone();
                 tauri::async_runtime::spawn(async move {
@@ -268,7 +289,7 @@ pub fn run() {
             commands::quit_app,
             commands::simulate_device_loss,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building ClipFlow")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { .. } = event {

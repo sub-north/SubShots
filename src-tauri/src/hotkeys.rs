@@ -41,18 +41,28 @@ pub fn validate(accelerator: &str) -> Result<Shortcut, String> {
 /// Registers both shortcuts. Called once from `setup`.
 pub fn register_all(app: &AppHandle, save: &str, toggle: &str) -> Result<(), String> {
     let gs = app.global_shortcut();
-    let save_sc = validate(save)?;
-    let toggle_sc = validate(toggle)?;
-
-    if !gs.is_registered(save_sc) {
-        gs.register(save_sc)
-            .map_err(|e| format!("could not register {save}: {e} (another app may own it)"))?;
+    let mut failures = Vec::new();
+    for (action, accelerator) in [("save", save), ("arm/disarm", toggle)] {
+        let result = validate(accelerator).and_then(|shortcut| {
+            if gs.is_registered(shortcut) {
+                return Err(format!("{accelerator} for {action} is already assigned in ClipFlow"));
+            }
+            gs.register(shortcut)
+                .map_err(|e| format!("could not register {accelerator} for {action}: {e}"))
+        });
+        match result {
+            Ok(()) => log::info!(
+                "[clipflow] PID {} registered {accelerator} for {action}",
+                std::process::id()
+            ),
+            Err(error) => failures.push(error),
+        }
     }
-    if !gs.is_registered(toggle_sc) {
-        gs.register(toggle_sc)
-            .map_err(|e| format!("could not register {toggle}: {e}"))?;
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
     }
-    Ok(())
 }
 
 /// Registers the new combo (if different) and then drops the old one. Order
@@ -94,9 +104,11 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
         .unwrap_or(false);
 
     if save_matches {
+        log::debug!("[clipflow] save hotkey pressed: {}", settings.hotkey_save);
         let _ = app.emit(EVT_HOTKEY, settings.hotkey_save.clone());
         trigger_save(app.clone());
     } else if toggle_matches {
+        log::debug!("[clipflow] arm/disarm hotkey pressed: {}", settings.hotkey_toggle);
         let _ = app.emit(EVT_HOTKEY, settings.hotkey_toggle.clone());
         trigger_toggle(app.clone());
     }
@@ -172,6 +184,7 @@ pub fn trigger_save(app: AppHandle) {
 
         match result {
             Ok(Ok((write, focused))) => {
+                log::debug!("[clipflow] replay saved: {}", write.file_name);
                 let path = std::path::PathBuf::from(&write.path);
                 let thumbnail = crate::media::library::extract_thumbnail(
                     &path,

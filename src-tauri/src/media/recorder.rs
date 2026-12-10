@@ -1229,6 +1229,7 @@ mod win {
         pub header: VideoFormatHeader,
         async_mode: bool,
         pending_input: u32,
+        pending_output: u32,
         width: u32,
         height: u32,
         fps: u32,
@@ -1328,7 +1329,6 @@ mod win {
                         async_mode = true;
                     }
                     let _ = a.SetUINT32(&MF_LOW_LATENCY, 1);
-                    // Never let the MFT hold more than 1 frame: latency > memory.
                     let _ = a.SetUINT32(&MF_SA_D3D11_AWARE, 1);
                 }
 
@@ -1408,7 +1408,7 @@ mod win {
                 }
 
                 let events: Option<IMFMediaEventGenerator> = if async_mode {
-                    transform.cast().ok()
+                    Some(transform.cast().map_err(hr)?)
                 } else {
                     None
                 };
@@ -1461,6 +1461,7 @@ mod win {
                     },
                     async_mode,
                     pending_input: 0,
+                    pending_output: 0,
                     width,
                     height,
                     fps,
@@ -1476,15 +1477,13 @@ mod win {
             pts_hns: i64,
             duration_hns: i64,
             force_key: bool,
-        ) -> RResult<()> {
+        ) -> RResult<bool> {
             unsafe {
                 if self.async_mode {
-                    // Async MFTs must be driven by METransformNeedInput.
-                    self.pump_events(true)?;
+                    self.poll_events()?;
                     if self.pending_input == 0 {
-                        return Ok(()); // encoder is saturated; caller drops the frame
+                        return Ok(false);
                     }
-                    self.pending_input -= 1;
                 }
 
                 let buffer = MFCreateDXGISurfaceBuffer(
@@ -1510,9 +1509,12 @@ mod win {
                     let _ = sample.SetUINT32(&MFSampleExtension_CleanPoint, 1);
                 }
 
+                if self.async_mode {
+                    self.pending_input -= 1;
+                }
                 match self.transform.ProcessInput(0, &sample, 0) {
-                    Ok(()) => Ok(()),
-                    Err(e) if e.code() == MF_E_NOTACCEPTING => Ok(()),
+                    Ok(()) => Ok(true),
+                    Err(e) if e.code() == MF_E_NOTACCEPTING => Ok(false),
                     Err(e) => Err(hr(e)),
                 }
             }
@@ -1522,10 +1524,10 @@ mod win {
         pub fn drain(&mut self, mut sink: impl FnMut(Vec<u8>, i64, i64, bool)) -> RResult<()> {
             unsafe {
                 if self.async_mode {
-                    self.pump_events(false)?;
+                    self.poll_events()?;
                 }
 
-                loop {
+                while !self.async_mode || self.pending_output > 0 {
                     let mut status = 0u32;
                     let mut out = [MFT_OUTPUT_DATA_BUFFER {
                         dwStreamID: 0,
@@ -1534,24 +1536,29 @@ mod win {
                         pEvents: std::mem::ManuallyDrop::new(None),
                     }];
 
-                    match self.transform.ProcessOutput(0, &mut out, &mut status) {
+                    let result = self.transform.ProcessOutput(0, &mut out, &mut status);
+                    let sample = std::mem::ManuallyDrop::take(&mut out[0].pSample);
+                    let _events = std::mem::ManuallyDrop::take(&mut out[0].pEvents);
+                    if self.async_mode {
+                        self.pending_output -= 1;
+                    }
+                    if matches!(&result, Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE) {
+                        self.renegotiate_output()?;
+                        continue;
+                    }
+                    match result {
                         Ok(()) => {}
-                        Err(e)
-                            if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT
-                                || e.code() == MF_E_TRANSFORM_STREAM_CHANGE =>
-                        {
-                            if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
-                                self.renegotiate_output()?;
-                                continue;
-                            }
+                        Err(e) if !self.async_mode && e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
                             return Ok(());
                         }
                         Err(e) => return Err(hr(e)),
                     }
 
-                    let sample = match std::mem::ManuallyDrop::take(&mut out[0].pSample) {
-                        Some(s) => s,
-                        None => return Ok(()),
+                    let Some(sample) = sample else {
+                        if self.async_mode {
+                            continue;
+                        }
+                        return Ok(());
                     };
 
                     let pts = sample.GetSampleTime().unwrap_or(0);
@@ -1573,32 +1580,28 @@ mod win {
                     sink(payload, pts, dur, keyframe);
                 }
             }
+            Ok(())
         }
 
-        /// Async MFT event pump. `block` waits (bounded) for the next event.
-        unsafe fn pump_events(&mut self, block: bool) -> RResult<()> {
-            let Some(gen) = self.events.clone() else {
-                self.pending_input = 1;
+        /// Each async event permits one input or output call.
+        unsafe fn poll_events(&mut self) -> RResult<()> {
+            let Some(gen) = self.events.as_ref() else {
                 return Ok(());
             };
 
-            let flags = if block { 0 } else { MF_EVENT_FLAG_NO_WAIT.0 as u32 };
+            let flags = MF_EVENT_FLAG_NO_WAIT.0 as u32;
             loop {
                 let evt = match gen.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(flags)) {
                     Ok(e) => e,
                     Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(()),
-                    Err(e) if e.code() == MF_E_MULTIPLE_SUBSCRIBERS => return Ok(()),
                     Err(e) => return Err(hr(e)),
                 };
-                let kind = evt.GetType().unwrap_or(0);
+                evt.GetStatus().map_err(hr)?.ok().map_err(hr)?;
+                let kind = evt.GetType().map_err(hr)?;
                 match me_transform_need_input_or(kind) {
-                    EventKind::NeedInput => {
-                        self.pending_input += 1;
-                        return Ok(());
-                    }
-                    EventKind::HaveOutput => return Ok(()),
-                    EventKind::DrainComplete => return Ok(()),
-                    EventKind::Other => continue,
+                    EventKind::NeedInput => self.pending_input += 1,
+                    EventKind::HaveOutput => self.pending_output += 1,
+                    EventKind::DrainComplete | EventKind::Other => {}
                 }
             }
         }
@@ -1958,9 +1961,13 @@ mod win {
             let mut next_deadline = Instant::now();
             let mut force_key = true;
             let mut was_gated = false;
-            let mut last_texture: Option<ID3D11Texture2D> = None;
+            let mut resume_pts = 0;
+            let mut has_converted_frame = false;
             let mut fps_window = Instant::now();
             let mut fps_frames = 0u32;
+            let mut desktop_frames = 0u32;
+            let mut repeated_ticks = 0u32;
+            let mut submitted_frames = 0u32;
 
             // ---------------------------- steady-state capture ------------
             loop {
@@ -2011,13 +2018,17 @@ mod win {
                         .AcquireNextFrame(0, &mut frame_info, &mut resource)
                 };
 
+                let frame_acquired = acquire.is_ok();
+                let repeat_frame = matches!(&acquire, Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT);
                 let mut texture: Option<ID3D11Texture2D> = None;
                 match acquire {
                     Ok(()) => {
                         if let Some(res) = resource.as_ref() {
                             match res.cast::<ID3D11Texture2D>() {
                                 Ok(t) => {
-                                    last_texture = Some(t.clone());
+                                    if frame_info.LastPresentTime != 0 {
+                                        desktop_frames += 1;
+                                    }
                                     texture = Some(t);
                                 }
                                 Err(e) => {
@@ -2027,13 +2038,11 @@ mod win {
                         }
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                        // Nothing changed on screen. Re-encode the previous
-                        // surface so the timeline stays constant-frame-rate.
-                        texture = last_texture.clone();
+                        // Reuse the converted NV12 frame. The previous DXGI
+                        // surface is no longer valid after ReleaseFrame.
                     }
                     Err(e) if is_device_lost(&e) => {
                         log::warn!("[clipflow] device lost during acquire: {e}");
-                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
                         shared.device_resets.fetch_add(1, Ordering::Relaxed);
                         shared.generation.fetch_add(1, Ordering::AcqRel);
                         shared.set_state(EngineState::Recovering);
@@ -2048,41 +2057,47 @@ mod win {
                     Err(e) => {
                         log::warn!("[clipflow] acquire error: {e}");
                         shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                        let _ = unsafe { gfx.duplication.ReleaseFrame() };
-                        continue;
                     }
                 }
 
-                if let Some(tex) = texture.as_ref() {
-                    // Privacy mode: no game is focused, so this frame is dropped
-                    // before the encoder — the ring can never hold desktop
-                    // footage. When the gate lifts, the next frame is forced to
-                    // a key frame so the buffer restarts cleanly.
-                    if shared.privacy_gate.load(Ordering::Acquire) {
-                        was_gated = true;
-                    } else if let Err(e) = converter.convert(tex) {
-                        log::warn!("[clipflow] color convert failed: {e}");
-                        shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                    } else {
-                        if was_gated {
-                            force_key = true;
-                            was_gated = false;
-                        }
-                        let pts = clock.now_hns();
-                        let submit_ns = submit_start.elapsed().as_nanos() as u64;
-                        let encode_start = Instant::now();
-
-                        if let Err(e) =
-                            encoder.submit(&converter.nv12, pts, frame_hns, force_key)
-                        {
-                            log::warn!("[clipflow] encoder submit failed: {e}");
+                let may_submit = if shared.privacy_gate.load(Ordering::Acquire) {
+                    was_gated = true;
+                    has_converted_frame = false;
+                    false
+                } else if let Some(tex) = texture.as_ref() {
+                    has_converted_frame = match converter.convert(tex) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            log::warn!("[clipflow] color convert failed: {e}");
                             shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            force_key = false;
+                            false
                         }
+                    };
+                    has_converted_frame
+                } else {
+                    repeat_frame && has_converted_frame
+                };
 
-                        let ring = Arc::clone(&shared.ring);
-                        let drain = encoder.drain(|payload, pts, dur, key| {
+                if may_submit {
+                    if texture.is_none() {
+                        repeated_ticks += 1;
+                    }
+                    let pts = clock.now_hns();
+                    if was_gated {
+                        force_key = true;
+                        resume_pts = pts;
+                        was_gated = false;
+                    }
+                    let submit_ns = submit_start.elapsed().as_nanos() as u64;
+                    let encode_start = Instant::now();
+
+                    let mut encoded_frames = 0;
+                    let mut drain_into_ring = |encoder: &mut HardwareEncoder| {
+                        let result = encoder.drain(|payload, pts, dur, key| {
+                            let mut ring = shared.ring.lock();
+                            if pts < resume_pts || shared.privacy_gate.load(Ordering::Acquire) {
+                                return;
+                            }
                             let pkt = EncodedPacket {
                                 track: TrackKind::Video,
                                 data: Arc::from(payload.into_boxed_slice()),
@@ -2091,32 +2106,61 @@ mod win {
                                 keyframe: key,
                                 generation,
                             };
-                            ring.lock().push(pkt);
+                            ring.push(pkt);
+                            encoded_frames += 1;
                         });
-
-                        if let Err(e) = drain {
+                        if let Err(e) = result {
                             log::warn!("[clipflow] encoder drain failed: {e}");
                         }
+                    };
 
-                        shared.frames_encoded.fetch_add(1, Ordering::Relaxed);
-                        shared
-                            .encode_ns_total
-                            .fetch_add(encode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                        shared.submit_ns_total.fetch_add(submit_ns, Ordering::Relaxed);
-                        fps_frames += 1;
+                    // Collecting async output can let the encoder accept this frame.
+                    if encoder.async_mode {
+                        drain_into_ring(&mut encoder);
                     }
+                    match encoder.submit(&converter.nv12, pts, frame_hns, force_key) {
+                        Ok(true) => {
+                            submitted_frames += 1;
+                            force_key = false;
+                        }
+                        Ok(false) => {
+                            shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(e) => {
+                            log::warn!("[clipflow] encoder submit failed: {e}");
+                            shared.dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    if !encoder.async_mode {
+                        drain_into_ring(&mut encoder);
+                    }
+
+                    shared
+                        .frames_encoded
+                        .fetch_add(u64::from(encoded_frames), Ordering::Relaxed);
+                    shared
+                        .encode_ns_total
+                        .fetch_add(encode_start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    shared.submit_ns_total.fetch_add(submit_ns, Ordering::Relaxed);
+                    fps_frames += encoded_frames;
                 }
 
-                // Always release, even on the timeout path - DXGI reference
-                // counts the frame and will refuse the next acquire otherwise.
-                unsafe {
-                    let _ = gfx.duplication.ReleaseFrame();
+                if frame_acquired {
+                    unsafe {
+                        let _ = gfx.duplication.ReleaseFrame();
+                    }
                 }
 
                 if fps_window.elapsed() >= Duration::from_millis(500) {
                     *shared.capture_fps.write() =
                         fps_frames as f32 / fps_window.elapsed().as_secs_f32();
+                    log::trace!(
+                        "[clipflow] desktop frames={desktop_frames}, repeat ticks={repeated_ticks}, submitted={submitted_frames}, encoded={fps_frames}"
+                    );
                     fps_frames = 0;
+                    desktop_frames = 0;
+                    repeated_ticks = 0;
+                    submitted_frames = 0;
                     fps_window = Instant::now();
                 }
             }
