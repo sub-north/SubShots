@@ -2038,6 +2038,66 @@ mod win {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW};
 
+    #[derive(Default)]
+    struct CaptureTrace {
+        desktop: u32,
+        repeated: u32,
+        submitted: u32,
+        encoded: u32,
+        window: Duration,
+        skipped: u32,
+    }
+
+    fn trace_worker(
+        write: impl Fn(CaptureTrace) + Send + 'static,
+    ) -> Option<std::sync::mpsc::SyncSender<CaptureTrace>> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new().name("clipflow-capture-trace".into()).spawn(move || {
+            for report in rx { write(report); }
+        }).ok()?;
+        Some(tx)
+    }
+
+    fn capture_trace() -> Option<&'static std::sync::mpsc::SyncSender<CaptureTrace>> {
+        use std::sync::{mpsc::SyncSender, OnceLock};
+        static TRACE: OnceLock<Option<SyncSender<CaptureTrace>>> = OnceLock::new();
+        if !log::log_enabled!(log::Level::Trace) {
+            return None;
+        }
+        // At most one logger for the process, even if stderr is blocked while
+        // the user disarms and rearms. It sleeps without polling between reports.
+        TRACE.get_or_init(|| trace_worker(|r| {
+            log::trace!(
+                "[clipflow] desktop frames={}, repeat ticks={}, submitted={}, encoded={}, window_ms={:.2}, skipped_reports={}",
+                r.desktop, r.repeated, r.submitted, r.encoded, r.window.as_secs_f64() * 1000., r.skipped
+            );
+        })).as_ref()
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn blocked_logger_cannot_block_capture_or_disarm() {
+        use std::sync::mpsc::{channel, TrySendError};
+        let (entered, consumer_entered) = channel();
+        let (release, consumer_release) = channel::<()>();
+        let (finished, consumer_finished) = channel();
+        let tx = trace_worker(move |_| {
+            if entered.send(()).is_ok() {
+                let _ = consumer_release.recv();
+            }
+            let _ = finished.send(());
+        }).unwrap();
+        assert!(tx.try_send(CaptureTrace::default()).is_ok());
+        consumer_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The worker is still in the output call. A single pending report fits.
+        assert!(tx.try_send(CaptureTrace::default()).is_ok());
+        assert!(matches!(tx.try_send(CaptureTrace::default()), Err(TrySendError::Full(_))));
+        drop(tx);
+        drop(release);
+        consumer_finished.recv_timeout(Duration::from_secs(2)).unwrap();
+        consumer_finished.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
     // ------------------------------------------------------- capture loop
     pub(super) fn capture_loop(
         shared: Arc<SharedState>,
@@ -2045,6 +2105,8 @@ mod win {
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
     ) {
         let _mmcss = boost_thread();
+        let trace = capture_trace();
+        let mut skipped_reports = 0u32;
         let _session = match MfSession::new() {
             Ok(s) => s,
             Err(e) => {
@@ -2307,17 +2369,24 @@ mod win {
                     }
                 }
 
-                if fps_window.elapsed() >= Duration::from_millis(500) {
-                    *shared.capture_fps.write() =
-                        fps_frames as f32 / fps_window.elapsed().as_secs_f32();
-                    log::trace!(
-                        "[clipflow] desktop frames={desktop_frames}, repeat ticks={repeated_ticks}, submitted={submitted_frames}, encoded={fps_frames}"
-                    );
+                let now = Instant::now();
+                let elapsed = now - fps_window;
+                if elapsed >= Duration::from_millis(500) {
+                    *shared.capture_fps.write() = fps_frames as f32 / elapsed.as_secs_f32();
+                    if let Some(trace) = trace {
+                        let report = CaptureTrace {
+                            desktop: desktop_frames, repeated: repeated_ticks, submitted: submitted_frames,
+                            encoded: fps_frames, window: elapsed, skipped: skipped_reports,
+                        };
+                        skipped_reports = if trace.try_send(report).is_ok() { 0 } else {
+                            skipped_reports.saturating_add(1)
+                        };
+                    }
                     fps_frames = 0;
                     desktop_frames = 0;
                     repeated_ticks = 0;
                     submitted_frames = 0;
-                    fps_window = Instant::now();
+                    fps_window = now;
                 }
             }
         }
