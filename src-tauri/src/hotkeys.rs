@@ -124,13 +124,20 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
         } else {
             &settings.hotkey_save_2
         };
-        log::debug!("[clipflow] save hotkey pressed: {fired}");
+        log::info!("[clipflow] save hotkey pressed: {fired} (raw={shortcut:?})");
         let _ = app.emit(EVT_HOTKEY, fired.clone());
         trigger_save(app.clone());
     } else if toggle_matches {
-        log::debug!("[clipflow] arm/disarm hotkey pressed: {}", settings.hotkey_toggle);
+        log::info!("[clipflow] arm/disarm hotkey pressed: {} (raw={shortcut:?})", settings.hotkey_toggle);
         let _ = app.emit(EVT_HOTKEY, settings.hotkey_toggle.clone());
         trigger_toggle(app.clone());
+    } else {
+        log::warn!(
+            "[clipflow] unmatched hotkey pressed: {shortcut:?} (configured save='{}', save2='{}', toggle='{}')",
+            settings.hotkey_save,
+            settings.hotkey_save_2,
+            settings.hotkey_toggle
+        );
     }
 }
 

@@ -364,7 +364,21 @@ pub fn run() {
 
 /// Tray menu: everything you need mid-game without alt-tabbing.
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let save = MenuItem::with_id(app, "save", "Save replay\tAlt+C", true, None::<&str>)?;
+    let hotkey = app
+        .try_state::<AppState>()
+        .map(|s| s.settings.read().hotkey_save.clone())
+        .unwrap_or_else(|| "Alt+C".into());
+    let save_label = if hotkey.trim().is_empty() {
+        "Save replay".to_string()
+    } else {
+        format!("Save replay\t{hotkey}")
+    };
+    let tooltip = if hotkey.trim().is_empty() {
+        "Sub Shots - buffer armed".to_string()
+    } else {
+        format!("Sub Shots - buffer armed ({hotkey})")
+    };
+    let save = MenuItem::with_id(app, "save", save_label, true, None::<&str>)?;
     let last30 = MenuItem::with_id(app, "save30", "Save last 30 s", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Arm / disarm buffer", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Open Sub Shots Studio", true, None::<&str>)?;
@@ -383,7 +397,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("clipflow-tray")
         .menu(&menu)
-        .tooltip("Sub Shots - buffer armed (Alt + C)")
+        .tooltip(tooltip)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "save" => hotkeys::trigger_save(app.clone()),
