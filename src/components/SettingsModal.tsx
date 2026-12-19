@@ -23,7 +23,6 @@ export type SettingsCategoryId =
   | "performance"
   | "pipeline"
   | "stats"
-  | "account"
   | "system";
 
 interface CategoryDef {
@@ -125,17 +124,6 @@ const CATEGORIES: CategoryDef[] = [
     icon: (
       <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
         <path d="M5 20V10M12 20V4M19 20v-7" />
-      </svg>
-    ),
-  },
-  {
-    id: "account",
-    label: "Account & Share",
-    desc: "Optional Cloudflare linking & private 1-to-1 clip sharing.",
-    icon: (
-      <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
-        <circle cx="12" cy="8" r="4" />
-        <path d="M4 20a8 8 0 0116 0" />
       </svg>
     ),
   },
@@ -248,7 +236,6 @@ interface Props {
   onCheckForUpdates: () => void;
   onSimulateDeviceLoss: () => void;
   native: boolean;
-  sharingSlot: ReactNode;
   profilesSlot?: ReactNode;
   pipelineSlot?: ReactNode;
   statsSlot?: ReactNode;
@@ -274,7 +261,6 @@ export default function SettingsModal({
   onCheckForUpdates,
   onSimulateDeviceLoss,
   native,
-  sharingSlot,
   profilesSlot,
   pipelineSlot,
   statsSlot,
@@ -871,8 +857,6 @@ export default function SettingsModal({
             {category === "pipeline" && <div className="space-y-4">{pipelineSlot}</div>}
 
             {category === "stats" && <div className="space-y-4">{statsSlot}</div>}
-
-            {category === "account" && <div className="space-y-4">{sharingSlot}</div>}
 
             {category === "system" && (
               <div className="space-y-4">

@@ -4,7 +4,6 @@
 //! heartbeat and the IPC surface.
 
 mod background;
-mod sharing;
 pub mod clipmeta;
 pub mod commands;
 pub mod foreground;
@@ -314,7 +313,6 @@ pub fn run() {
               return studio::forward(invoke);
           }
           local_command(tauri::generate_handler![
-            sharing::share_action,
             studio::get_studio_draft,
             commands::start_replay_buffer,
             commands::stop_replay_buffer,

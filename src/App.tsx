@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import BufferStatusCard from "./components/BufferStatusCard";
 import ClipTrimmerModal from "./components/ClipTrimmerModal";
 import GalleryGrid from "./components/GalleryGrid";
-import Sharing from "./components/Sharing";
 import HudOverlay from "./components/HudOverlay";
 import ProfilesPanel from "./components/ProfilesPanel";
 import SettingsModal, { type BackdropMode, type SettingsCategoryId } from "./components/SettingsModal";
@@ -206,22 +205,6 @@ export default function App() {
       return false;
     }
   });
-  const [shareMode, setShareMode] = useState<string>(() => {
-    try {
-      return localStorage.getItem("subclips-sharing-mode") || "local";
-    } catch {
-      return "local";
-    }
-  });
-  const [sharingOpen, setSharingOpen] = useState(false);
-  const chooseShareMode = useCallback((mode: string) => {
-    setShareMode(mode);
-    try {
-      localStorage.setItem("subclips-sharing-mode", mode);
-    } catch {
-      /* ignore */
-    }
-  }, []);
 
   const native = clipflow.isTauri();
   const [backdropMode, setBackdropMode] = useState<BackdropMode>(() => {
@@ -1981,15 +1964,6 @@ export default function App() {
         }
         pipelineSlot={<PipelinePanel stats={stats} />}
         statsSlot={<StatsPanel clips={clips} />}
-        sharingSlot={
-          <Sharing
-            clips={clips}
-            mode={shareMode}
-            onMode={chooseShareMode}
-            open={sharingOpen}
-            onOpen={setSharingOpen}
-          />
-        }
       />
 
       {/* Toasts */}
@@ -2071,24 +2045,18 @@ export default function App() {
         </div>
       )}
 
-      {/* First-run onboarding: mode + quick setup */}
+      {/* First-run onboarding: quick setup */}
       {onboarding && (
         <OnboardingOverlay
-          initialMode={shareMode === "share" ? "share" : "local"}
           settings={settings}
           onChange={(p) => void patchSettings(p)}
           onChooseFolder={() => void chooseOutputFolder()}
-          onDone={(mode) => {
+          onDone={() => {
             setOnboarding(false);
             try {
               localStorage.setItem("subshots.onboarding.v2", "1");
             } catch {
               /* ignore */
-            }
-            chooseShareMode(mode);
-            if (mode === "share") {
-              openSettingsTo("account");
-              setSharingOpen(true);
             }
           }}
         />
@@ -2175,21 +2143,16 @@ function PipelinePanel({ stats }: { stats: EngineStats }) {
 
 /** First-run screen: 2-step setup matching Browser Charcoal + violet theme. */
 function OnboardingOverlay({
-  initialMode,
   settings,
   onChange,
   onChooseFolder,
   onDone,
 }: {
-  initialMode: "local" | "share";
   settings: AppSettings;
   onChange: (patch: Partial<AppSettings>) => void;
   onChooseFolder: () => void;
-  onDone: (mode: "local" | "share") => void;
+  onDone: () => void;
 }) {
-  const [step, setStep] = useState<1 | 2>(1);
-  const [mode, setMode] = useState<"local" | "share">(initialMode);
-
   return (
     <div className="no-drag fixed inset-0 z-[80] overflow-y-auto p-4">
       <div className="animate-fade fixed inset-0 bg-black/60 backdrop-blur-md" />
@@ -2208,179 +2171,96 @@ function OnboardingOverlay({
                 SUB SHOTS
               </div>
               <div className="mt-0.5 font-mono text-[9px] tracking-[0.18em] text-slate-500">
-                STEP {step} OF 2 · {step === 1 ? "CHOOSE MODE" : "QUICK SETUP"}
+                QUICK SETUP
               </div>
             </div>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className={cn("h-1.5 w-6 transition", step === 1 ? "bg-violet-400" : "bg-white/15")} />
-            <span className={cn("h-1.5 w-6 transition", step === 2 ? "bg-violet-400" : "bg-white/15")} />
           </div>
         </div>
 
-        {step === 1 ? (
-          <>
-            <p className="mt-4 text-[12px] leading-relaxed text-slate-400">
-              GPU ring buffer to MP4 in one hotkey. Pick how you want to run Sub Shots — you can change this anytime in <span className="text-slate-200">Settings</span>.
-            </p>
+        <p className="mt-4 text-[12px] leading-relaxed text-slate-400">
+          GPU ring buffer to MP4 in one hotkey. Clips stay local on this PC — use <span className="text-slate-200">Save &amp; Share</span> inside Quick Trim whenever you want a 24h link (no account needed).
+        </p>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("local");
-                  setStep(2);
-                }}
-                className={cn(
-                  "group border p-4 text-left transition",
-                  mode === "local"
-                    ? "border-violet-400/60 bg-violet-500/12"
-                    : "border-white/10 bg-black/20 hover:border-white/25",
-                )}
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="grid h-8 w-8 place-items-center border border-white/15 bg-white/5 text-slate-100">
-                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
-                      <rect x="3" y="4" width="18" height="12" />
-                      <path d="M8 20h8M12 16v4M9 10l2.2 2.2L15.5 7.5" />
-                    </svg>
-                  </span>
-                  <span className="font-mono text-[12px] font-semibold tracking-[0.16em] text-white">
-                    LOCAL ONLY
-                  </span>
-                </div>
-                <p className="mt-2.5 text-[11px] leading-relaxed text-slate-400">
-                  Save clips strictly to this PC. No account, no cloud, zero telemetry.
-                </p>
-                <div className="mt-3 font-mono text-[9px] tracking-[0.14em] text-violet-300">
-                  RECOMMENDED →
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("share");
-                  setStep(2);
-                }}
-                className={cn(
-                  "group border p-4 text-left transition",
-                  mode === "share"
-                    ? "border-violet-400/60 bg-violet-500/12"
-                    : "border-white/10 bg-black/20 hover:border-white/25",
-                )}
-              >
-                <div className="flex items-center gap-2.5">
-                  <span className="grid h-8 w-8 place-items-center border border-violet-400/40 bg-violet-500/15 text-violet-200">
-                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
-                      <path d="M4 14a4 4 0 0 1 1-7.9A5.5 5.5 0 0 1 15.5 6a4.5 4.5 0 0 1 4.5 4.5A3.5 3.5 0 0 1 16.5 14H4Z" />
-                      <path d="M9 19h6M12 14v6" />
-                    </svg>
-                  </span>
-                  <span className="font-mono text-[12px] font-semibold tracking-[0.16em] text-violet-100">
-                    LOCAL + SHARE
-                  </span>
-                </div>
-                <p className="mt-2.5 text-[11px] leading-relaxed text-slate-400">
-                  Everything local, plus optional private expiring watch links via your Cloudflare account.
-                </p>
-                <div className="mt-3 font-mono text-[9px] tracking-[0.14em] text-violet-300">
-                  LINK ACCOUNT NEXT →
-                </div>
-              </button>
+        <div className="mt-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
+            <div className="min-w-0">
+              <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
+                OUTPUT FOLDER
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[11px] text-slate-200">
+                {settings.outputDir}
+              </div>
             </div>
-          </>
-        ) : (
-          <>
-            <div className="mt-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
-                    OUTPUT FOLDER
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-200">
-                    {settings.outputDir}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onChooseFolder}
-                  className="shrink-0 border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[10px] tracking-[0.14em] text-slate-200 transition hover:border-violet-400/50 hover:text-white"
-                >
-                  CHANGE
-                </button>
-              </div>
+            <button
+              type="button"
+              onClick={onChooseFolder}
+              className="shrink-0 border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[10px] tracking-[0.14em] text-slate-200 transition hover:border-violet-400/50 hover:text-white"
+            >
+              CHANGE
+            </button>
+          </div>
 
-              <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
-                <div>
-                  <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
-                    VIDEO CODEC
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    H.265 (HEVC) saves ~35% space at the same quality.
-                  </div>
-                </div>
-                <div className="flex gap-1">
-                  {(["hevc", "h264"] as const).map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => onChange({ codec: c })}
-                      className={cn(
-                        "border px-2.5 py-1 font-mono text-[10px] tracking-[0.1em] transition",
-                        settings.codec === c
-                          ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
-                          : "border-white/10 text-slate-400 hover:text-slate-200",
-                      )}
-                    >
-                      {c === "hevc" ? "H.265" : "H.264"}
-                    </button>
-                  ))}
-                </div>
+          <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
+            <div>
+              <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
+                VIDEO CODEC
               </div>
-
-              <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
-                <div>
-                  <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
-                    MICROPHONE
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    Toggle anytime from the main page too.
-                  </div>
-                </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                H.265 (HEVC) saves ~35% space at the same quality.
+              </div>
+            </div>
+            <div className="flex gap-1">
+              {(["hevc", "h264"] as const).map((c) => (
                 <button
+                  key={c}
                   type="button"
-                  onClick={() => onChange({ captureMicrophone: !settings.captureMicrophone })}
+                  onClick={() => onChange({ codec: c })}
                   className={cn(
-                    "border px-3 py-1 font-mono text-[10px] tracking-[0.14em] transition",
-                    settings.captureMicrophone
+                    "border px-2.5 py-1 font-mono text-[10px] tracking-[0.1em] transition",
+                    settings.codec === c
                       ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
                       : "border-white/10 text-slate-400 hover:text-slate-200",
                   )}
                 >
-                  {settings.captureMicrophone ? "ON" : "OFF"}
+                  {c === "hevc" ? "H.265" : "H.264"}
                 </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
+            <div>
+              <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
+                MICROPHONE
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                Toggle anytime from the main page too.
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => onChange({ captureMicrophone: !settings.captureMicrophone })}
+              className={cn(
+                "border px-3 py-1 font-mono text-[10px] tracking-[0.14em] transition",
+                settings.captureMicrophone
+                  ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                  : "border-white/10 text-slate-400 hover:text-slate-200",
+              )}
+            >
+              {settings.captureMicrophone ? "ON" : "OFF"}
+            </button>
+          </div>
+        </div>
 
-            <div className="mt-5 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
-              <button
-                type="button"
-                onClick={() => setStep(1)}
-                className="border border-white/10 px-3.5 py-2 font-mono text-[10px] tracking-[0.14em] text-slate-400 transition hover:border-white/25 hover:text-slate-100"
-              >
-                ← BACK
-              </button>
-              <button
-                type="button"
-                onClick={() => onDone(mode)}
-                className="border border-violet-400/60 bg-violet-500/25 px-5 py-2 font-mono text-[11px] font-semibold tracking-[0.16em] text-white transition hover:bg-violet-500/35"
-              >
-                {mode === "share" ? "FINISH & LINK CLOUDFLARE →" : "START SUB SHOTS"}
-              </button>
-            </div>
-          </>
-        )}
+        <div className="mt-5 flex items-center justify-end gap-3 border-t border-white/[0.08] pt-4">
+          <button
+            type="button"
+            onClick={onDone}
+            className="border border-violet-400/60 bg-violet-500/25 px-5 py-2 font-mono text-[11px] font-semibold tracking-[0.16em] text-white transition hover:bg-violet-500/35"
+          >
+            START SUB SHOTS
+          </button>
+        </div>
 
         <div className="mt-4 font-mono text-[9px] tracking-[0.12em] text-slate-600">
           SUB SHOTS · SAVE HOTKEY: {settings.hotkeySave.toUpperCase()}
