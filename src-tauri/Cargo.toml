@@ -3,8 +3,8 @@ name = "sub-shots"
 version = "1.4.2"
 description = "Sub Shots - ultra-light, privacy-first instant replay & game clipping for Windows"
 authors = ["Sub Shots Contributors"]
-license = "MIT"
-repository = "https://github.com/clipflow/clipflow"
+license = "Apache-2.0"
+repository = "https://github.com/sub-north/SubShots"
 edition = "2021"
 rust-version = "1.77.2"
 

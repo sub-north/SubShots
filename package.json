@@ -1,5 +1,6 @@
 {
-  "name": "clipflow",
+  "name": "sub-shots",
+  "license": "Apache-2.0",
   "private": true,
   "version": "1.4.2",
   "type": "module",
