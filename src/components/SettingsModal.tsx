@@ -429,10 +429,10 @@ export default function SettingsModal({
 
                 <Row
                   label="Video codec"
-                  hint="H.265 (HEVC) is ~30–40% smaller than H.264 at the same quality. Applies after restarting the engine."
+                  hint="H.265 saves ~35% space vs H.264. AV1 (RTX 40+ / RX 7000+ / Arc) is fastest & sharpest. Applies after restarting the engine."
                 >
                   <div className="flex gap-1.5">
-                    {(["h264", "hevc"] as const).map((c) => (
+                    {(["h264", "hevc", "av1"] as const).map((c) => (
                       <button
                         key={c}
                         onClick={() => onChange({ codec: c })}
@@ -443,7 +443,7 @@ export default function SettingsModal({
                             : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
                         )}
                       >
-                        {c === "h264" ? "H.264" : "H.265 (HEVC)"}
+                        {c === "h264" ? "H.264" : c === "hevc" ? "H.265 (HEVC)" : "AV1"}
                       </button>
                     ))}
                   </div>

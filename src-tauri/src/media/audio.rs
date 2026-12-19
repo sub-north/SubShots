@@ -37,6 +37,8 @@ impl AudioCapture {
     pub fn start(
         system: bool,
         mic: bool,
+        qpc_origin: i64,
+        qpc_freq: i64,
         game_gain: Arc<AtomicU32>,
         mic_gain: Arc<AtomicU32>,
         ring: Arc<Mutex<RollingRingBuffer>>,
@@ -56,7 +58,18 @@ impl AudioCapture {
             let h = std::thread::Builder::new()
                 .name("clipflow-audio".into())
                 .spawn(move || {
-                    imp::run(system, mic, gg_c, mg_c, stop_c, ring_c, gen_c, status_c);
+                    imp::run(
+                        system,
+                        mic,
+                        qpc_origin,
+                        qpc_freq,
+                        gg_c,
+                        mg_c,
+                        stop_c,
+                        ring_c,
+                        gen_c,
+                        status_c,
+                    );
                 })
                 .map_err(|e| RecorderError::Other(format!("audio thread: {e}")))?;
             handles.push(h);
@@ -209,14 +222,17 @@ mod imp {
         }
     }
 
-    unsafe fn drain_endpoint(ep: &Endpoint, out: &mut Vec<f32>, qpc_first: &mut Option<i64>) {
+    /// Drains all ready packets from a WASAPI capture endpoint.
+    /// Returns `false` if the endpoint returned an error (e.g. invalidated on
+    /// unplug or default-device change) so the caller can reopen it.
+    unsafe fn drain_endpoint(ep: &Endpoint, out: &mut Vec<f32>, qpc_first: &mut Option<i64>) -> bool {
         loop {
             let packet = match ep.capture.GetNextPacketSize() {
                 Ok(p) => p,
-                Err(_) => return,
+                Err(_) => return false,
             };
             if packet == 0 {
-                return;
+                return true;
             }
             let mut data: *mut u8 = std::ptr::null_mut();
             let mut frames = 0u32;
@@ -234,7 +250,7 @@ mod imp {
                 )
                 .is_err()
             {
-                return;
+                return false;
             }
             if qpc_first.is_none() && qpc != 0 && flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
                 *qpc_first = Some(qpc as i64);
@@ -410,6 +426,8 @@ mod imp {
     pub(super) fn run(
         system: bool,
         mic: bool,
+        qpc_origin: i64,
+        qpc_freq: i64,
         game_gain: Arc<AtomicU32>,
         mic_gain: Arc<AtomicU32>,
         stop: Arc<AtomicBool>,
@@ -437,11 +455,20 @@ mod imp {
             let mut encoder: Option<AacEncoder> = None;
             let mut last_attempt = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
-            let mut freq = 0i64;
-            let _ = QueryPerformanceFrequency(&mut freq);
-            let mut origin = 0i64;
-            let _ = QueryPerformanceCounter(&mut origin);
-            let freq = if freq == 0 { HNS_PER_SECOND } else { freq };
+            let freq = if qpc_freq == 0 {
+                let mut f = 0i64;
+                let _ = QueryPerformanceFrequency(&mut f);
+                if f == 0 { HNS_PER_SECOND } else { f }
+            } else {
+                qpc_freq
+            };
+            let origin = if qpc_origin == 0 {
+                let mut o = 0i64;
+                let _ = QueryPerformanceCounter(&mut o);
+                o
+            } else {
+                qpc_origin
+            };
             // WASAPI GetBuffer already expresses QPC positions in 100 ns units.
             let origin_hns = (origin as i128 * HNS_PER_SECOND as i128 / freq as i128) as i64;
 
@@ -452,6 +479,7 @@ mod imp {
             let mut pcm = Vec::<i16>::with_capacity(FRAME_SAMPLES);
             let mut samples_written: i64 = 0;
             let mut qpc_first: Option<i64> = None;
+            let mut last_loopback_rx = std::time::Instant::now();
             let mut last_privacy_epoch = ring.lock().privacy_epoch();
 
             while !stop.load(Ordering::Acquire) {
@@ -513,15 +541,30 @@ mod imp {
                 let mut packet_time = None;
                 let mut mic_time = None;
                 let mut loopback_before = pending.len();
+                let mut loopback_ok = true;
                 if let Some(ep) = loopback.as_ref() {
-                    drain_endpoint(ep, &mut pending, &mut packet_time);
+                    loopback_ok = drain_endpoint(ep, &mut pending, &mut packet_time);
+                }
+                if !loopback_ok {
+                    log::warn!("[clipflow::audio] loopback endpoint invalidated; will reopen");
+                    loopback = None;
+                }
+                if pending.len() > loopback_before {
+                    last_loopback_rx = std::time::Instant::now();
                 }
                 let mut mic_before = mic_pending.len();
+                let mut mic_ok = true;
                 if let Some(ep) = microphone.as_ref() {
-                    drain_endpoint(ep, &mut mic_pending, &mut mic_time);
+                    mic_ok = drain_endpoint(ep, &mut mic_pending, &mut mic_time);
                 }
-                if loopback.is_none() {
-                    packet_time = mic_time;
+                if !mic_ok {
+                    log::warn!("[clipflow::audio] microphone endpoint invalidated; will reopen");
+                    microphone = None;
+                }
+                if loopback.is_none() || (packet_time.is_none() && last_loopback_rx.elapsed() >= std::time::Duration::from_millis(60)) {
+                    if loopback.is_none() {
+                        packet_time = mic_time;
+                    }
                 }
                 if let Some(stamp) = packet_time {
                     let queued_frames = loopback_before as i64 / CHANNELS as i64;
@@ -543,9 +586,7 @@ mod imp {
 
                 // Apply the mix balance to the samples captured *this* loop
                 // only, so gains change live without ever scaling an
-                // already-captured batch twice (and without leaving the tail
-                // of a batch ungained). At 100 % the loops are no-ops and the
-                // output is byte-identical to the original fixed mix.
+                // already-captured batch twice.
                 let gg = game_gain.load(Ordering::Acquire) as f32 * 0.001;
                 let mg = mic_gain.load(Ordering::Acquire) as f32 * 0.001;
                 if gg != 1.0 && pending.len() > loopback_before {
@@ -559,42 +600,67 @@ mod imp {
                     }
                 }
 
-                // Mix the mic in, sample-aligned, -3 dB per source — the same
-                // pad as the original fixed mix; user volumes already rode on
-                // top of the samples above.
-                if !mic_pending.is_empty() {
-                    if loopback.is_none() {
-                        pending.append(&mut mic_pending);
-                    } else {
-                        let n = pending.len().min(mic_pending.len());
-                        for i in 0..n {
-                            pending[i] = (pending[i] * 0.707 + mic_pending[i] * 0.707)
-                                .clamp(-1.0, 1.0);
-                        }
-                        mic_pending.drain(..n);
-                        if mic_pending.len() > FRAME_SAMPLES * 16 {
-                            mic_pending.clear(); // mic ran away: resync
-                        }
+                // If loopback is silent (>60 ms with no new packets) while the
+                // mic is producing audio, pad loopback with silence so mic
+                // audio never starves or gets wiped during desktop silence.
+                if loopback.is_some()
+                    && pending.len() < FRAME_SAMPLES
+                    && mic_pending.len() >= FRAME_SAMPLES
+                    && last_loopback_rx.elapsed() >= std::time::Duration::from_millis(60)
+                {
+                    let need = FRAME_SAMPLES - pending.len();
+                    pending.extend(std::iter::repeat(0.0).take(need));
+                    if qpc_first.is_none() {
+                        qpc_first = mic_time;
                     }
                 }
 
+                // Bound raw queues if one side stalls or encoder isn't ready.
+                if pending.len() > FRAME_SAMPLES * 16 {
+                    pending.drain(..pending.len() - FRAME_SAMPLES * 16);
+                }
+                if mic_pending.len() > FRAME_SAMPLES * 16 {
+                    mic_pending.drain(..mic_pending.len() - FRAME_SAMPLES * 16);
+                }
+
                 let Some(enc) = encoder.as_ref() else {
-                    // Encoder not ready: cap the pending queue so a stalled AAC
-                    // MFT cannot grow the loopback history without bound.
-                    if pending.len() > FRAME_SAMPLES * 16 {
-                        pending.drain(..pending.len() - FRAME_SAMPLES * 16);
-                    }
                     continue;
                 };
 
+                // Mix strictly one complete unmixed frame at a time into `pcm`
+                // so partial frames are never double-mixed or double-padded.
                 let epoch = qpc_first.unwrap_or(origin_hns);
-                while pending.len() >= FRAME_SAMPLES {
+                let mut enc_failed = false;
+                while (loopback.is_some() && pending.len() >= FRAME_SAMPLES)
+                    || (loopback.is_none() && mic_pending.len() >= FRAME_SAMPLES)
+                {
                     pcm.clear();
-                    pcm.extend(
-                        pending
+                    if loopback.is_none() {
+                        pcm.extend(
+                            mic_pending
+                                .drain(..FRAME_SAMPLES)
+                                .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
+                        );
+                    } else if mic_pending.len() >= FRAME_SAMPLES {
+                        for (g, m) in pending
                             .drain(..FRAME_SAMPLES)
-                            .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
-                    );
+                            .zip(mic_pending.drain(..FRAME_SAMPLES))
+                        {
+                            let mixed = (g * 0.707 + m * 0.707).clamp(-1.0, 1.0);
+                            pcm.push((mixed * 32767.0) as i16);
+                        }
+                    } else if microphone.is_some() {
+                        for g in pending.drain(..FRAME_SAMPLES) {
+                            let mixed = (g * 0.707).clamp(-1.0, 1.0);
+                            pcm.push((mixed * 32767.0) as i16);
+                        }
+                    } else {
+                        pcm.extend(
+                            pending
+                                .drain(..FRAME_SAMPLES)
+                                .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16),
+                        );
+                    }
 
                     let pts = epoch - origin_hns
                         + samples_written * HNS_PER_SECOND / SAMPLE_RATE as i64;
@@ -616,8 +682,15 @@ mod imp {
                             generation: gen,
                         });
                     }) {
+                        *status.lock() = Some(format!("AAC encode error: {e}"));
                         log::warn!("[clipflow::audio] AAC encode error: {e}");
+                        enc_failed = true;
+                        break;
                     }
+                }
+                if enc_failed {
+                    encoder = None;
+                    last_attempt = std::time::Instant::now() - std::time::Duration::from_secs(1);
                 }
 
             }
@@ -645,6 +718,8 @@ mod imp {
     pub(super) fn run(
         _system: bool,
         _mic: bool,
+        _qpc_origin: i64,
+        _qpc_freq: i64,
         _game_gain: Arc<AtomicU32>,
         _mic_gain: Arc<AtomicU32>,
         stop: Arc<AtomicBool>,

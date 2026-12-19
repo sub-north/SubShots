@@ -145,7 +145,7 @@ export interface AppSettings {
   bufferSeconds: number;
   targetFps: number;
   bitrateKbps: number;
-  codec: "h264" | "hevc";
+  codec: "h264" | "hevc" | "av1";
   monitorIndex: number;
   captureSystemAudio: boolean;
   captureMicrophone: boolean;
@@ -217,7 +217,7 @@ export interface CaptureProfile {
   bufferSeconds: number;
   targetFps: number;
   bitrateKbps: number;
-  codec: "h264" | "hevc";
+  codec: "h264" | "hevc" | "av1";
 }
 
 /** Maps a foreground executable (lowercase, e.g. "cs2.exe") to a profile. */

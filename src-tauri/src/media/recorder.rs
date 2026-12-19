@@ -114,6 +114,7 @@ impl Default for EncoderInfo {
 pub enum Codec {
     H264,
     Hevc,
+    Av1,
 }
 
 impl Codec {
@@ -121,6 +122,7 @@ impl Codec {
         match self {
             Codec::H264 => "H.264",
             Codec::Hevc => "H.265",
+            Codec::Av1 => "AV1",
         }
     }
 }
@@ -585,7 +587,7 @@ pub struct VideoFormatHeader {
     pub fps_den: u32,
     pub bitrate: u32,
     pub profile: u32,
-    pub codec: u8, // 0 = H.264, 1 = HEVC
+    pub codec: u8, // 0 = H.264, 1 = HEVC, 2 = AV1
     pub sequence_header: Vec<u8>,
 }
 
@@ -685,6 +687,21 @@ impl CaptureEngine {
         *self.shared.started_at.lock() = Some(Instant::now());
         self.shared.set_state(EngineState::Starting);
 
+        // Sample one shared QPC origin BEFORE spawning audio or video so both
+        // tracks share the exact same monotonic clock from frame zero.
+        #[cfg(windows)]
+        let (qpc_origin, qpc_freq) = {
+            let mut f = 0i64;
+            let mut o = 0i64;
+            unsafe {
+                let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut f);
+                let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut o);
+            }
+            (o, if f == 0 { 10_000_000 } else { f })
+        };
+        #[cfg(not(windows))]
+        let (qpc_origin, qpc_freq) = (0i64, 10_000_000i64);
+
         // Audio first: WASAPI needs a couple of hundred ms to spin up its
         // endpoint, and starting it early keeps A/V aligned from frame zero.
         if cfg.capture_system_audio || cfg.capture_microphone {
@@ -704,6 +721,8 @@ impl CaptureEngine {
             match crate::media::audio::AudioCapture::start(
                 cfg.capture_system_audio,
                 cfg.capture_microphone,
+                qpc_origin,
+                qpc_freq,
                 Arc::clone(&self.game_gain),
                 Arc::clone(&self.mic_gain),
                 Arc::clone(&self.shared.ring),
@@ -730,7 +749,7 @@ impl CaptureEngine {
                 // The capture thread must never be starved by the game, but it
                 // must also never starve the game: "above normal" is the sweet
                 // spot measured across NVENC/AMF/QSV on 6-16 core parts.
-                capture_thread_main(shared, thread_cfg, fmt);
+                capture_thread_main(shared, thread_cfg, fmt, qpc_origin, qpc_freq);
             })
             .map_err(|e| RecorderError::Other(format!("failed to spawn capture thread: {e}")))?;
         *self.worker.lock() = Some(handle);
@@ -1051,6 +1070,13 @@ mod win {
     }
 
     impl QpcClock {
+        pub fn from_origin(origin: i64, freq: i64) -> Self {
+            if origin != 0 && freq != 0 {
+                return Self { freq, origin };
+            }
+            Self::new()
+        }
+
         pub fn new() -> Self {
             let mut freq = 0i64;
             let mut now = 0i64;
@@ -1407,6 +1433,7 @@ mod win {
                 let subtype = match codec {
                     Codec::H264 => MFVideoFormat_H264,
                     Codec::Hevc => MFVideoFormat_HEVC,
+                    Codec::Av1 => MFVideoFormat_AV1,
                 };
 
                 // 1. Enumerate hardware encoders, preferring the vendor MFT that
@@ -1461,12 +1488,16 @@ mod win {
                     }
                 }
 
-                // 2. Software fallback keeps ClipFlow usable on old iGPUs; it is
-                //    clearly reported to the UI so the user knows why the CPU is busy.
-                let (transform, friendly, hardware) = match chosen {
+                // 2. Software fallback keeps H.264/HEVC usable on old iGPUs
+                //    (rewriting effective_codec so header/muxer match actual
+                //    packets). AV1 is optional hardware-only.
+                let (transform, friendly, hardware, effective_codec) = match chosen {
                     Some((act, name)) => {
                         let t: IMFTransform = act.ActivateObject().map_err(hr)?;
-                        (t, name, true)
+                        (t, name, true, codec)
+                    }
+                    None if codec == Codec::Av1 => {
+                        return Err(RecorderError::NoEncoder);
                     }
                     None => {
                         let t: IMFTransform = windows::Win32::System::Com::CoCreateInstance(
@@ -1475,7 +1506,7 @@ mod win {
                             windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
                         )
                         .map_err(|_| RecorderError::NoEncoder)?;
-                        (t, "Microsoft H.264 Encoder MFT".to_string(), false)
+                        (t, "Microsoft H.264 Encoder MFT".to_string(), false, Codec::H264)
                     }
                 };
 
@@ -1603,7 +1634,7 @@ mod win {
                     info: EncoderInfo {
                         vendor,
                         friendly_name: friendly,
-                        codec: codec.as_str().to_string(),
+                        codec: effective_codec.as_str().to_string(),
                         hardware,
                         adapter_name: adapter_name.to_string(),
                         dedicated_vram_mb: vram_mb,
@@ -1614,8 +1645,16 @@ mod win {
                         fps_num: fps,
                         fps_den: 1,
                         bitrate: bitrate_kbps * 1000,
-                        profile: eAVEncH264VProfile_High.0 as u32,
-                        codec: if codec == Codec::H264 { 0 } else { 1 },
+                        profile: match effective_codec {
+                            Codec::H264 => eAVEncH264VProfile_High.0 as u32,
+                            Codec::Av1 => eAVEncAV1VProfile_Main_420_8.0 as u32,
+                            Codec::Hevc => 0,
+                        },
+                        codec: match effective_codec {
+                            Codec::H264 => 0,
+                            Codec::Hevc => 1,
+                            Codec::Av1 => 2,
+                        },
                         sequence_header,
                     },
                     async_mode,
@@ -1887,10 +1926,10 @@ mod win {
                 MFCreateSinkWriterFromURL(PCWSTR(wide.as_ptr()), None, &attrs).map_err(hr)?;
 
             // ---- video stream (pass-through) ----
-            let subtype = if header.codec == 0 {
-                MFVideoFormat_H264
-            } else {
-                MFVideoFormat_HEVC
+            let subtype = match header.codec {
+                0 => MFVideoFormat_H264,
+                2 => MFVideoFormat_AV1,
+                _ => MFVideoFormat_HEVC,
             };
             let vtype = MFCreateMediaType().map_err(hr)?;
             vtype
@@ -1953,7 +1992,10 @@ mod win {
 
             let base_pts = video.first().map(|p| p.pts_hns).unwrap_or(0);
             let write_audio = |stream, pkt: &EncodedPacket| -> RResult<()> {
-                let t = (pkt.pts_hns - base_pts).max(0);
+                if pkt.pts_hns < base_pts {
+                    return Ok(());
+                }
+                let t = pkt.pts_hns - base_pts;
                 let sample = make_sample(&pkt.data, t, pkt.duration_hns, true)?;
                 writer.WriteSample(stream, &sample).map_err(hr)
             };
@@ -2113,6 +2155,8 @@ mod win {
         shared: Arc<SharedState>,
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
+        qpc_origin: i64,
+        qpc_freq: i64,
     ) {
         let _mmcss = boost_thread();
         let trace = capture_trace();
@@ -2125,7 +2169,7 @@ mod win {
             }
         };
 
-        let clock = QpcClock::new();
+        let clock = QpcClock::from_origin(qpc_origin, qpc_freq);
         let mut backoff_ms = 40u64;
 
         'outer: while !shared.stop_requested.load(Ordering::Acquire) {
@@ -2447,6 +2491,8 @@ mod sim {
         shared: Arc<SharedState>,
         cfg: RecorderConfig,
         fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
+        _qpc_origin: i64,
+        _qpc_freq: i64,
     ) {
         let w = if cfg.width == 0 { 1920 } else { cfg.width };
         let h = if cfg.height == 0 { 1080 } else { cfg.height };
@@ -2534,8 +2580,10 @@ fn capture_thread_main(
     shared: Arc<SharedState>,
     cfg: RecorderConfig,
     fmt: Arc<Mutex<Option<VideoFormatHeader>>>,
+    qpc_origin: i64,
+    qpc_freq: i64,
 ) {
-    platform::capture_loop(shared, cfg, fmt);
+    platform::capture_loop(shared, cfg, fmt, qpc_origin, qpc_freq);
 }
 
 fn mux_packets_to_mp4(

@@ -120,7 +120,7 @@ function ProfileEditor({
   const [bufferSeconds, setBufferSeconds] = useState(previous.bufferSeconds || 60);
   const [targetFps, setTargetFps] = useState(previous.targetFps || 60);
   const [bitrateKbps, setBitrateKbps] = useState(previous.bitrateKbps || 12_000);
-  const [codec, setCodec] = useState<"h264" | "hevc">(previous.codec || "hevc");
+  const [codec, setCodec] = useState<"h264" | "hevc" | "av1">(previous.codec || "hevc");
   useCaptureDraft(key, () => ({ id: profile.id, name, bufferSeconds, targetFps, bitrateKbps, codec }));
 
   const save = () => {
@@ -192,11 +192,12 @@ function ProfileEditor({
           <select
             name="profile-codec"
             value={codec}
-            onChange={(e) => setCodec(e.target.value as "h264" | "hevc")}
+            onChange={(e) => setCodec(e.target.value as "h264" | "hevc" | "av1")}
             className={selectCls}
           >
             <option value="h264" className="bg-[#17191F]">H.264</option>
             <option value="hevc" className="bg-[#17191F]">H.265 (HEVC)</option>
+            <option value="av1" className="bg-[#17191F]">AV1 (HW)</option>
           </select>
         </label>
         <label className="flex items-center gap-2 font-mono text-[10px] tracking-[0.12em] text-slate-500">

@@ -74,7 +74,7 @@ export class SimEngine {
   bufferSeconds = 60;
   targetFps = FPS;
   bitrateKbps = 12_000;
-  codec: "h264" | "hevc" = "h264";
+  codec: "h264" | "hevc" | "av1" = "h264";
   organizeByGame = true;
 
   private profiles: CaptureProfile[] = [
