@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import BufferStatusCard from "./components/BufferStatusCard";
 import ClipTrimmerModal from "./components/ClipTrimmerModal";
 import GalleryGrid from "./components/GalleryGrid";
-import HudOverlay from "./components/HudOverlay";
 import ProfilesPanel from "./components/ProfilesPanel";
 import SettingsModal, { type BackdropMode, type SettingsCategoryId } from "./components/SettingsModal";
 import StatsPanel from "./components/StatsPanel";
@@ -56,10 +55,6 @@ const ECO_HYSTERESIS_MS = 6000;
  * page size just bounds the initial render and scroll extent for thousands of
  * clips. */
 const GALLERY_PAGE_SIZE = 60;
-
-/** The dedicated HUD window loads the same bundle with ?hud=1. */
-const IS_HUD =
-  typeof window !== "undefined" && new URLSearchParams(window.location.search).has("hud");
 
 const IDLE_STATS: EngineStats = {
   state: "idle",
@@ -126,9 +121,6 @@ const TONE_STYLES: Record<ToastTone, string> = {
 };
 
 export default function App() {
-  if (IS_HUD) {
-    return <HudOverlay />;
-  }
   const previous = useRestoredDraft<StudioDraft>("studio");
   const [stats, setStats] = useState<EngineStats>(IDLE_STATS);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);

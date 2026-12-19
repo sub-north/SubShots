@@ -948,7 +948,6 @@ pub struct SettingsPatch {
     pub auto_cleanup_days: Option<u32>,
     pub organize_by_game: Option<bool>,
     pub autosave_on_game_exit: Option<bool>,
-    pub hud_enabled: Option<bool>,
     pub rec_dot_enabled: Option<bool>,
     pub rec_dot_corner: Option<String>,
     pub privacy_pause_when_unfocused: Option<bool>,
@@ -1087,9 +1086,6 @@ pub fn update_settings(
     if let Some(v) = patch.autosave_on_game_exit {
         s.autosave_on_game_exit = v;
     }
-    if let Some(v) = patch.hud_enabled {
-        s.hud_enabled = v;
-    }
     if let Some(v) = patch.rec_dot_enabled {
         s.rec_dot_enabled = v;
     }
@@ -1139,9 +1135,6 @@ pub fn update_settings(
     if let Some(pinned) = patch.always_on_top {
         crate::studio::set_pinned(&app, pinned);
     }
-    if let Some(visible) = patch.hud_enabled {
-        set_hud_visible(app.clone(), visible)?;
-    }
     #[cfg(windows)]
     if patch.rec_dot_enabled.is_some() || patch.rec_dot_corner.is_some() {
         crate::rec_dot::sync(&app);
@@ -1154,72 +1147,6 @@ pub fn update_settings(
 #[tauri::command]
 pub fn get_power_state() -> Result<crate::power::PowerState, String> {
     crate::power::read_power_state()
-}
-
-/// The Windows HUD owns its native controls and applies capture exclusion
-/// before showing them. It can stay visible for the entire recording.
-#[cfg(windows)]
-#[tauri::command]
-pub fn set_hud_visible(app: AppHandle, visible: bool) -> Result<(), String> {
-    crate::hud::set_visible(&app, visible)
-}
-
-/// Other platforms use their configured overlay window on demand.
-#[cfg(not(windows))]
-#[tauri::command]
-pub fn set_hud_visible(app: AppHandle, visible: bool) -> Result<(), String> {
-    const HUD_W: i32 = 540;
-    const HUD_H: i32 = 64;
-    let hud = match app.get_webview_window("hud") {
-        Some(hud) => hud,
-        None if visible => {
-            let config = app.config().app.windows.iter().find(|w| w.label == "hud")
-                .ok_or("Missing HUD window configuration")?;
-            let hud = tauri::WebviewWindowBuilder::from_config(&app, config)
-                .and_then(|builder| builder.build()).map_err(|e| e.to_string())?;
-            app.state::<crate::studio::Studio>().opened.notify_one();
-            hud
-        }
-        None => return Ok(()),
-    };
-    if !visible {
-        // Persist the exact spot the HUD landed: the throttled Moved handler
-        // may have skipped the final move events of a drag, so capture the
-        // real position now (one write, no throttle needed).
-        if let Ok(pos) = hud.outer_position() {
-            if let Some(state) = app.try_state::<AppState>() {
-                let mut s = state.settings.write();
-                s.hud_position = Some((pos.x, pos.y));
-                let _ = s.save();
-            }
-        }
-        return hud.destroy().map_err(|e| e.to_string());
-    }
-    // Restore the position the user dragged the HUD to; fall back to the
-    // deck's bottom-right corner the very first time.
-    let saved = app
-        .try_state::<AppState>()
-        .map(|s| s.settings.read().hud_position)
-        .unwrap_or(None);
-    let mut position = tauri::PhysicalPosition::new(0, 0);
-    match saved {
-        Some((x, y)) => {
-            position.x = x.max(0);
-            position.y = y.max(0);
-        }
-        None => {
-            if let Some(main) = app.get_webview_window("main") {
-                if let (Ok(size), Ok(pos)) = (main.inner_size(), main.outer_position()) {
-                    position.x = pos.x as i32 + size.width as i32 - HUD_W - 18;
-                    position.y = pos.y as i32 + size.height as i32 - HUD_H - 18;
-                }
-            }
-        }
-    }
-    let _ = hud.set_position(position);
-    let _ = hud.set_always_on_top(true);
-    let _ = hud.show();
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

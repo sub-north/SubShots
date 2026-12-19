@@ -174,8 +174,6 @@ export interface AppSettings {
   organizeByGame: boolean;
   /** When the foreground game leaves focus, save its last 30 s automatically. */
   autosaveOnGameExit: boolean;
-  /** Show the always-on-top recording indicator while armed. */
-  hudEnabled: boolean;
   /** Tiny click-through recording dot in the screen corner while armed. */
   recDotEnabled: boolean;
   /** Screen corner for the recording dot. */

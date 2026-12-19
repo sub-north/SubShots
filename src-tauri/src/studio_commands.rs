@@ -93,7 +93,6 @@ recorder_commands! { |app|
     active_profile_id() => commands::active_profile_id(app.state());
     cleanup_old_clips(days: u32) => commands::cleanup_old_clips(app.state(), days).await?;
     get_output_dir() => commands::get_output_dir(app.state())?;
-    set_hud_visible(visible: bool) => commands::set_hud_visible(app, visible)?;
     set_privacy_gate(gate: bool) => commands::set_privacy_gate(app.state(), gate)?;
     set_save_hotkey(accelerator: String) => commands::set_save_hotkey(app.clone(), app.state(), accelerator)?;
     set_toggle_hotkey(accelerator: String) => commands::set_toggle_hotkey(app.clone(), app.state(), accelerator)?;

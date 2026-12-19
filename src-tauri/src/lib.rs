@@ -9,8 +9,6 @@ pub mod commands;
 pub mod foreground;
 pub mod hotkeys;
 #[cfg(windows)]
-mod hud;
-#[cfg(windows)]
 mod rec_dot;
 #[cfg(windows)]
 mod instance;
@@ -36,11 +34,6 @@ use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
 
 use commands::{AppState, EVT_STATS};
-
-/// Throttle for persisting the HUD's dragged position — a drag emits a stream
-/// of move events, and rewriting settings.json at 60 Hz would be wasteful.
-#[cfg(not(windows))]
-static LAST_HUD_SAVE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -235,12 +228,6 @@ pub fn run() {
                 });
             }
 
-            let hud_enabled = handle.state::<AppState>().settings.read().hud_enabled;
-            if hud_enabled {
-                if let Err(e) = commands::set_hud_visible(handle.clone(), true) {
-                    log::error!("Could not restore recording HUD: {e}");
-                }
-            }
             #[cfg(windows)]
             rec_dot::sync(&handle);
             // Window teardown releases the browser. With no gauges visible the
@@ -248,7 +235,7 @@ pub fn run() {
             let h = handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    if !studio::is_open(&h) && h.get_webview_window("hud").is_none() {
+                    if !studio::is_open(&h) {
                         h.state::<studio::Studio>().opened.notified().await;
                         continue;
                     }
@@ -265,28 +252,6 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
-            // Remember where the user dragged the HUD so it comes back to the
-            // same spot next time the buffer arms (throttled to ~2 writes/s).
-            #[cfg(not(windows))]
-            if let WindowEvent::Moved(pos) = event {
-                if window.label() == "hud" {
-                    let now = std::time::Instant::now();
-                    let due = LAST_HUD_SAVE
-                        .lock()
-                        .map(|last| {
-                            last.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(500))
-                        })
-                        .unwrap_or(false);
-                    if due {
-                        *LAST_HUD_SAVE.lock().unwrap() = Some(now);
-                        if let Some(state) = window.app_handle().try_state::<AppState>() {
-                            let mut s = state.settings.write();
-                            s.hud_position = Some((pos.x, pos.y));
-                            let _ = s.save();
-                        }
-                    }
-                }
-            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 #[cfg(windows)]
                 if is_child && window.label() == "main" {
@@ -364,7 +329,6 @@ pub fn run() {
             commands::set_clip_favorite,
             commands::set_clip_tags,
             commands::set_privacy_gate,
-            commands::set_hud_visible,
             commands::get_power_state,
             commands::set_save_hotkey,
             commands::set_toggle_hotkey,

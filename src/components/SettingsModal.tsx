@@ -753,16 +753,6 @@ export default function SettingsModal({
                 )}
 
                 <Row
-                  label="Overlay HUD"
-                  hint="Draggable bar with ARM / SAVE buttons."
-                >
-                  <Toggle
-                    on={settings.hudEnabled}
-                    onClick={() => onChange({ hudEnabled: !settings.hudEnabled })}
-                  />
-                </Row>
-
-                <Row
                   label="Privacy mode"
                   hint="Pauses capture whenever the desktop or Sub Shots is focused."
                 >

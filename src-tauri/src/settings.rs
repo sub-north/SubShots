@@ -80,9 +80,6 @@ pub struct Settings {
     /// When the foreground game leaves focus, save its last 30 s automatically.
     #[serde(default)]
     pub autosave_on_game_exit: bool,
-    /// Show the small always-on-top recording indicator while armed.
-    #[serde(default)]
-    pub hud_enabled: bool,
     /// Tiny click-through recording pixel/dot in the screen corner while armed.
     #[serde(default = "default_true")]
     pub rec_dot_enabled: bool,
@@ -110,10 +107,6 @@ pub struct Settings {
     /// Free physical RAM (GiB) below which ECO kicks in.
     #[serde(default = "default_4")]
     pub eco_ram_free_gbs: u32,
-    /// Last user-dragged HUD position (physical screen coords). `None` means
-    /// auto-anchor to the deck's bottom-right corner on show.
-    #[serde(default)]
-    pub hud_position: Option<(i32, i32)>,
 }
 
 fn default_30() -> u32 {
@@ -163,7 +156,6 @@ impl Default for Settings {
             auto_cleanup_days: 0,
             organize_by_game: true,
             autosave_on_game_exit: false,
-            hud_enabled: false,
             rec_dot_enabled: true,
             rec_dot_corner: "top-right".into(),
             privacy_pause_when_unfocused: false,
@@ -172,7 +164,6 @@ impl Default for Settings {
             adaptive_eco: false,
             eco_battery_threshold_pct: 30,
             eco_ram_free_gbs: 4,
-            hud_position: None,
         }
     }
 }

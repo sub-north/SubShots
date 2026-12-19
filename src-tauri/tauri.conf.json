@@ -30,24 +30,6 @@
         "visible": true,
         "dragDropEnabled": false,
         "theme": "Dark"
-      },
-      {
-        "label": "hud",
-        "create": false,
-        "title": "Sub Shots HUD",
-        "url": "index.html?hud=1",
-        "width": 540,
-        "height": 64,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focus": false,
-        "visible": false,
-        "dragDropEnabled": false,
-        "theme": "Dark"
       }
     ],
     "security": {

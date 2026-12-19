@@ -9,7 +9,7 @@ import App from "./App";
 import { isTauri } from "./lib/bridge";
 
 async function mount() {
-  if (isTauri() && !new URLSearchParams(location.search).has("hud")) {
+  if (isTauri()) {
     try {
       window.__clipflowResume = (await window.__TAURI__!.core.invoke<Record<string, unknown> | null>("get_studio_draft")) ?? undefined;
     } catch {
