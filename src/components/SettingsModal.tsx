@@ -746,15 +746,6 @@ export default function SettingsModal({
                   />
                 </Row>
 
-                <Row
-                  label="Launch at startup"
-                  hint="Starts Sub Shots hidden to tray when you sign in to Windows."
-                >
-                  <Toggle
-                    on={settings.launchAtStartup}
-                    onClick={() => onChange({ launchAtStartup: !settings.launchAtStartup })}
-                  />
-                </Row>
               </div>
             )}
 
@@ -886,6 +877,48 @@ export default function SettingsModal({
             {category === "system" && (
               <div className="space-y-4">
                 <div className="space-y-1">
+                  <Row
+                    label="Launch at startup"
+                    hint="Starts Sub Shots hidden to tray when you sign in to Windows."
+                  >
+                    <Toggle
+                      on={settings.launchAtStartup}
+                      onClick={() => onChange({ launchAtStartup: !settings.launchAtStartup })}
+                    />
+                  </Row>
+
+                  {settings.launchAtStartup && (
+                    <Row
+                      label="Startup delay"
+                      hint="Wait after PC sign-in before arming the buffer (manual launches start instantly)."
+                    >
+                      <div className="flex gap-1.5">
+                        {(
+                          [
+                            { secs: 0, label: "INSTANT" },
+                            { secs: 30, label: "30s" },
+                            { secs: 60, label: "1m" },
+                            { secs: 180, label: "3m" },
+                            { secs: 300, label: "5m" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.secs}
+                            onClick={() => onChange({ startupDelaySeconds: opt.secs })}
+                            className={cn(
+                              "border px-2.5 py-1 font-mono text-[10px] tracking-[0.1em] transition",
+                              (settings.startupDelaySeconds ?? 0) === opt.secs
+                                ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                                : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </Row>
+                  )}
+
                   <Row label="Version" hint="Built on Rust + Tauri v2 — single portable binary.">
                     <span className="border border-white/10 bg-white/5 px-3 py-1 font-mono text-[12px] tracking-[0.14em] text-slate-300">
                       v{version}

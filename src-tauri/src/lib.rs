@@ -90,7 +90,7 @@ pub fn run() {
         // calls only), so no extra JS surface or capability is needed.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![]),
+            Some(vec!["--autostart"]),
         ))
         // GitHub Releases auto-updater — check() / downloadAndInstall() are
         // driven from the UI; nothing runs in the background.
@@ -127,7 +127,12 @@ pub fn run() {
             #[cfg(windows)]
             instance::listen(&handle)?;
             #[cfg(windows)]
-            { studio::listen(&handle); studio::request_show(&handle); }
+            {
+                studio::listen(&handle);
+                if !std::env::args().any(|a| a == "--autostart") {
+                    studio::request_show(&handle);
+                }
+            }
             background::start(handle.clone());
 
             let (save_key, save_key_2, toggle_key, autostart, cfg) = {
@@ -197,7 +202,17 @@ pub fn run() {
             // history behind it.
             if autostart {
                 let h = handle.clone();
+                let is_autostart = std::env::args().any(|a| a == "--autostart");
+                let delay_secs = if is_autostart {
+                    handle.state::<AppState>().settings.read().startup_delay_seconds
+                } else {
+                    0
+                };
                 tauri::async_runtime::spawn(async move {
+                    if delay_secs > 0 {
+                        log::info!("[clipflow] delayed autostart: waiting {delay_secs}s before arming");
+                        tokio::time::sleep(Duration::from_secs(delay_secs as u64)).await;
+                    }
                     let state = h.state::<AppState>();
                     let engine = Arc::clone(&state.engine);
                     let result =

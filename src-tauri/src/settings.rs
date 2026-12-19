@@ -68,6 +68,9 @@ pub struct Settings {
     /// Launch ClipFlow hidden to tray at Windows sign-in.
     #[serde(default)]
     pub launch_at_startup: bool,
+    /// Seconds to wait after Windows sign-in (`--autostart`) before arming the buffer.
+    #[serde(default)]
+    pub startup_delay_seconds: u32,
     /// Delete clips older than N days at launch (0 = keep everything).
     #[serde(default)]
     pub auto_cleanup_days: u32,
@@ -146,6 +149,7 @@ impl Default for Settings {
             profile_map: Vec::new(),
             auto_switch_profiles: false,
             launch_at_startup: false,
+            startup_delay_seconds: 0,
             auto_cleanup_days: 0,
             organize_by_game: true,
             autosave_on_game_exit: false,

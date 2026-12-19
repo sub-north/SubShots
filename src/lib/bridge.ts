@@ -168,6 +168,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   profileMap: [],
   autoSwitchProfiles: false,
   launchAtStartup: false,
+  startupDelaySeconds: 0,
   autoCleanupDays: 0,
   organizeByGame: true,
   autosaveOnGameExit: false,

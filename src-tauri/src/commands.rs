@@ -944,6 +944,7 @@ pub struct SettingsPatch {
     pub always_on_top: Option<bool>,
     pub auto_switch_profiles: Option<bool>,
     pub launch_at_startup: Option<bool>,
+    pub startup_delay_seconds: Option<u32>,
     pub auto_cleanup_days: Option<u32>,
     pub organize_by_game: Option<bool>,
     pub autosave_on_game_exit: Option<bool>,
@@ -1058,6 +1059,9 @@ pub fn update_settings(
     }
     if let Some(v) = patch.auto_switch_profiles {
         s.auto_switch_profiles = v;
+    }
+    if let Some(v) = patch.startup_delay_seconds {
+        s.startup_delay_seconds = v.min(600);
     }
     if let Some(v) = patch.launch_at_startup {
         // Registry Run key lives with the OS; keep it in sync with the setting

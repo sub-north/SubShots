@@ -167,6 +167,7 @@ export interface AppSettings {
   autoSwitchProfiles: boolean;
   /** Launch ClipFlow hidden to tray at Windows sign-in. */
   launchAtStartup: boolean;
+  startupDelaySeconds?: number;
   /** Delete clips older than N days at launch (0 = keep everything). */
   autoCleanupDays: number;
   /** Save clips into per-game subfolders and tag them with the game. */
