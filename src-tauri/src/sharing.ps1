@@ -65,7 +65,7 @@ function Link-OAuth($a) {
                 if ($first -notmatch '^GET (/callback\?[^ ]{1,8192}) HTTP/1\.[01]$') { continue }
                 $params=[Web.HttpUtility]::ParseQueryString(([uri]("http://127.0.0.1"+$Matches[1])).Query)
                 if ($params['state'] -cne $state) { continue }
-                $response=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nConnection: close`r`nCache-Control: no-store`r`nContent-Type: text/plain`r`n`r`nReturn to Sub Clips.")
+                $response=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nConnection: close`r`nCache-Control: no-store`r`nContent-Type: text/plain`r`n`r`nReturn to Sub Shots.")
                 $stream.Write($response,0,$response.Length)
                 if (!$params['code']) { throw 'Authorization was declined.' }
                 Set-Tokens $a (Token @{grant_type='authorization_code';client_id=$a.client;redirect_uri=$redirect;code=$params['code'];code_verifier=$verifier})

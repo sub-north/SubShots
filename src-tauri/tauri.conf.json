@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ClipFlow",
+  "productName": "Sub Shots",
   "version": "1.4.2",
-  "identifier": "dev.clipflow.app",
+  "identifier": "dev.subshots.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build",
@@ -14,14 +14,17 @@
     "windows": [
       {
         "label": "main",
-        "title": "ClipFlow — Instant Replay Studio",
+        "title": "Sub Shots",
         "width": 1280,
         "height": 820,
         "minWidth": 1040,
         "minHeight": 680,
         "resizable": true,
         "decorations": false,
-        "transparent": false,
+        "transparent": true,
+        "windowEffects": {
+          "effects": ["micaDark"]
+        },
         "shadow": true,
         "center": true,
         "visible": true,
@@ -31,7 +34,7 @@
       {
         "label": "hud",
         "create": false,
-        "title": "ClipFlow HUD",
+        "title": "Sub Shots HUD",
         "url": "index.html?hud=1",
         "width": 540,
         "height": 64,
@@ -48,15 +51,16 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'",
+      "csp": "default-src 'self'; connect-src 'self' asset: http://asset.localhost blob:; img-src 'self' asset: http://asset.localhost data: blob:; media-src 'self' asset: http://asset.localhost data: blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'",
       "assetProtocol": {
         "enable": true,
-        "scope": ["$VIDEO/ClipFlow/**", "$HOME/Videos/ClipFlow/**"]
+        "scope": ["$VIDEO/ClipFlow/**", "$HOME/Videos/ClipFlow/**", "$VIDEO/Sub Shots/**", "$HOME/Videos/Sub Shots/**", "$VIDEO/SubShots/**", "$HOME/Videos/SubShots/**"]
       }
     }
   },
   "bundle": {
     "active": true,
+    "publisher": "Sub Shots",
     "targets": ["nsis", "msi"],
     "createUpdaterArtifacts": true,
     "icon": [
@@ -75,7 +79,7 @@
       }
     },
     "shortDescription": "Zero-bloat instant replay for Windows",
-    "longDescription": "ClipFlow keeps the last 30–120 seconds of your screen in a GPU-encoded rolling memory buffer and flushes it to an MP4 in under 50 ms when you press Alt + C. No account, no telemetry, no background updater."
+    "longDescription": "Sub Shots keeps the last 30–120 seconds of your screen in a GPU-encoded rolling memory buffer and flushes it to an MP4 in under 50 ms when you press Alt + C. No account, no telemetry, no background updater."
   },
   "plugins": {
     "fs": {

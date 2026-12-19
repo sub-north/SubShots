@@ -210,7 +210,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 fn pretty_title(file_name: &str) -> String {
     file_name
         .trim_end_matches(".mp4")
-        .replace("ClipFlow_", "Clip ")
+        .replace("ClipFlow_", "Clip ").replace("SubShots_", "Clip ")
         .replace('_', " ")
 }
 
@@ -250,10 +250,10 @@ impl ProbeCache {
         #[cfg(windows)]
         {
             if let Ok(appdata) = std::env::var("APPDATA") {
-                return PathBuf::from(appdata).join("ClipFlow").join("probe_cache.json");
+                return PathBuf::from(appdata).join("SubShots").join("probe_cache.json");
             }
         }
-        std::env::temp_dir().join("ClipFlow").join("probe_cache.json")
+        std::env::temp_dir().join("SubShots").join("probe_cache.json")
     }
 
     fn load_from(path: &Path) -> Self {
@@ -636,16 +636,32 @@ mod imp {
                 }
                 let Some(sample) = sample else { continue };
                 if ts > end_hns {
-                    break;
+                    if stream_index == video_stream_idx {
+                        break;
+                    }
+                    continue;
                 }
 
+                // Wait for the first real video keyframe (MFSampleExtension_CleanPoint == 1)
+                // before writing ANY sample; SetCurrentPosition can land on a P/B-frame and
+                // cause smeared datamosh artifacts until the next IDR frame.
                 if base.is_none() {
+                    if stream_index != video_stream_idx {
+                        continue;
+                    }
+                    let is_keyframe = sample
+                        .GetUINT32(&MFSampleExtension_CleanPoint)
+                        .unwrap_or(0)
+                        != 0;
+                    if !is_keyframe {
+                        continue;
+                    }
                     base = Some(ts);
                     snapped = ts as f32 / HNS_PER_SECOND as f32;
                 }
                 let rebased = (ts - base.unwrap()).max(0);
                 sample.SetSampleTime(rebased).map_err(err)?;
-                last_end = ts + sample.GetSampleDuration().unwrap_or(0);
+                last_end = last_end.max(ts + sample.GetSampleDuration().unwrap_or(0));
 
                 let target = if stream_index == video_stream_idx {
                     Some(v_out)

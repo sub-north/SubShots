@@ -137,7 +137,7 @@ mod imp {
         let initialized = client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             flags,
-            20_0000, // 20 ms buffer in 100 ns units
+            1_000_000, // 100 ms buffer in 100 ns units (prevents underruns/chopping)
             0,
             mix,
             None,
@@ -184,7 +184,7 @@ mod imp {
     unsafe fn wait_for_audio(mut endpoints: [Option<&mut Endpoint>; 2]) {
         let mut handles = [HANDLE::default(); 2];
         let mut count = 0;
-        let mut timeout = 64;
+        let mut timeout = 16;
         for ep in endpoints.iter().flatten() {
             if !ep.signaled {
                 timeout = 8;
@@ -526,13 +526,16 @@ mod imp {
                 if let Some(stamp) = packet_time {
                     let queued_frames = loopback_before as i64 / CHANNELS as i64;
                     let expected = qpc_first.map(|first| first + (samples_written + queued_frames) * HNS_PER_SECOND / SAMPLE_RATE as i64);
-                    if expected.map_or(true, |expected| stamp.abs_diff(expected) > (HNS_PER_SECOND / 20) as u64) {
+                    if expected.map_or(true, |expected| stamp.abs_diff(expected) > (HNS_PER_SECOND / 2) as u64) {
                         // A silent endpoint can stop issuing packets. Resume
                         // on its real capture clock when sound returns.
                         pending.drain(..loopback_before);
                         mic_pending.drain(..mic_before);
                         loopback_before = 0;
                         mic_before = 0;
+                        if let Some(enc) = encoder.as_ref() {
+                            let _ = enc.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+                        }
                         qpc_first = Some(stamp);
                         samples_written = 0;
                     }
@@ -599,7 +602,7 @@ mod imp {
 
                     let gen = generation.load(Ordering::Acquire);
                     let ring_ref = &ring;
-                    let _ = enc.encode(&pcm, pts, |payload, t, d| {
+                    if let Err(e) = enc.encode(&pcm, pts, |payload, t, d| {
                         let mut ring = ring_ref.lock();
                         if ring.privacy_epoch() != privacy_epoch {
                             return;
@@ -612,7 +615,9 @@ mod imp {
                             keyframe: true,
                             generation: gen,
                         });
-                    });
+                    }) {
+                        log::warn!("[clipflow::audio] AAC encode error: {e}");
+                    }
                 }
 
             }

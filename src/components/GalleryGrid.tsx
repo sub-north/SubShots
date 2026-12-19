@@ -195,7 +195,7 @@ const ClipCard = memo(function ClipCard({
             )}
           />
         ) : (
-          <div className="bg-grid absolute inset-0 grid place-items-center bg-[#080b16]">
+          <div className="absolute inset-0 grid place-items-center bg-[#080b16]">
             <span className="animate-pulse font-mono text-[10px] tracking-[0.2em] text-slate-600">
               LOADING THUMBNAIL…
             </span>
@@ -377,7 +377,7 @@ const GalleryGrid = memo(function GalleryGrid({
     );
   } else if (clips.length === 0) {
     content = (
-      <div className="panel bg-grid flex flex-col items-center justify-center gap-3 rounded-2xl px-6 py-16 text-center">
+      <div className="panel flex flex-col items-center justify-center gap-3 rounded-2xl px-6 py-16 text-center">
         <div className="grid h-14 w-14 place-items-center rounded-2xl border border-cyan-300/30 bg-cyan-400/10 text-2xl">
           🎬
         </div>

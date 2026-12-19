@@ -117,7 +117,7 @@ export default function StatsPanel({ clips }: Props) {
 
       <p className="mt-3 text-[10px] leading-relaxed text-slate-600">
         Clips saved with per-game organisation on are tagged by their folder
-        (Videos/ClipFlow/&lt;game&gt;/). Clips at the root count as General.
+        (output folder/&lt;game&gt;/). Clips at the root count as General.
       </p>
     </section>
   );

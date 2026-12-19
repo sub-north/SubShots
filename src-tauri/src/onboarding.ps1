@@ -52,7 +52,7 @@ function Cloud-Api($a, $method, $path, $body=$null) {
 }
 function Connect-Publisher {
     if ([IO.File]::Exists($vault)) { throw 'Resume setup or disconnect before linking another account.' }
-    if (!(Test-PublisherConfig)) { throw 'Public Sub Clips account linking is awaiting publisher registration. Local recording is available.' }
+    if (!(Test-PublisherConfig)) { throw 'Public Sub Shots account linking is awaiting publisher registration. Local recording is available.' }
     $a=@{client=$env:SUBCLIPS_OAUTH_CLIENT_ID;redirect=$env:SUBCLIPS_OAUTH_CALLBACK;scopes=$env:SUBCLIPS_OAUTH_SCOPES
         token='';refresh='';until=0;accounts=@();account='';bucket='';player='';limitMiB=1024;stage='select';step='bucket'}
     Link-OAuth $a

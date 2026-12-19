@@ -130,11 +130,12 @@ pub fn run() {
             { studio::listen(&handle); studio::request_show(&handle); }
             background::start(handle.clone());
 
-            let (save_key, toggle_key, autostart, cfg) = {
+            let (save_key, save_key_2, toggle_key, autostart, cfg) = {
                 let state = handle.state::<AppState>();
                 let s = state.settings.read();
                 (
                     s.hotkey_save.clone(),
+                    s.hotkey_save_2.clone(),
                     s.hotkey_toggle.clone(),
                     s.autostart_buffer,
                     // If auto-switch is on and the game already in the foreground
@@ -159,7 +160,7 @@ pub fn run() {
                 }
             }
 
-            if let Err(e) = hotkeys::register_all(&handle, &save_key, &toggle_key) {
+            if let Err(e) = hotkeys::register_all(&handle, &save_key, &save_key_2, &toggle_key) {
                 log::warn!("[clipflow] PID {} hotkey registration: {e}", std::process::id());
                 let h = handle.clone();
                 let msg = e.clone();
@@ -356,10 +357,12 @@ pub fn run() {
             commands::get_system_report,
             commands::quit_app,
             commands::simulate_device_loss,
+            commands::set_window_backdrop,
+            commands::upload_temp_link,
         ], invoke)
         })
         .build(context)
-        .expect("error while building ClipFlow")
+        .expect("error while building Sub Shots")
         .run(move |app, event| {
             match event {
                 #[cfg(not(windows))]
@@ -383,9 +386,9 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let save = MenuItem::with_id(app, "save", "Save replay\tAlt+C", true, None::<&str>)?;
     let last30 = MenuItem::with_id(app, "save30", "Save last 30 s", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Arm / disarm buffer", true, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", "Open ClipFlow Studio", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Open Sub Shots Studio", true, None::<&str>)?;
     let folder = MenuItem::with_id(app, "folder", "Open clips folder", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit ClipFlow", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Sub Shots", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
 
     let capture = Submenu::with_id_and_items(
@@ -399,7 +402,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::with_id("clipflow-tray")
         .menu(&menu)
-        .tooltip("ClipFlow — buffer armed (Alt + C)")
+        .tooltip("Sub Shots - buffer armed (Alt + C)")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "save" => hotkeys::trigger_save(app.clone()),

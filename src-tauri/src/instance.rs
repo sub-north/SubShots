@@ -93,8 +93,8 @@ pub fn open(window_title: &str) -> windows::core::Result<Option<OwnedHandle>> {
     unsafe {
         MessageBoxW(
             HWND::default(),
-            w!("ClipFlow is already running. Open it from the system tray."),
-            w!("ClipFlow"),
+            w!("Sub Shots is already running. Open it from the system tray."),
+            w!("Sub Shots"),
             MB_OK | MB_ICONINFORMATION,
         );
     }

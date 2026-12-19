@@ -68,6 +68,8 @@ recorder_commands! { |app|
     trim_clip(source_path: String, start_time: f32, end_time: f32, overwrite: Option<bool>) =>
         commands::trim_clip(source_path, start_time, end_time, overwrite).await?;
     split_clip(source_path: String, at_seconds: f32) => commands::split_clip(source_path, at_seconds).await?;
+    upload_temp_link(path: String, expiry: Option<String>) =>
+        commands::upload_temp_link(app.state(), path, expiry).await?;
     export_clip_gif(source_path: String, start_seconds: f32, end_seconds: f32, width: Option<u32>, fps: Option<u32>) =>
         commands::export_clip_gif(source_path, start_seconds, end_seconds, width, fps).await?;
     delete_clip(path: String) => commands::delete_clip(path)?;

@@ -96,7 +96,7 @@ fn create(app: &AppHandle) -> windows::core::Result<()> {
         let window = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             CLASS,
-            w!("ClipFlow HUD"),
+            w!("Sub Shots HUD"),
             WS_POPUP | WS_CLIPCHILDREN,
             origin.0,
             origin.1,

@@ -151,6 +151,7 @@ export interface AppSettings {
   captureMicrophone: boolean;
   outputDir: string;
   hotkeySave: string;
+  hotkeySave2?: string;
   hotkeyToggle: string;
   openTrimmerAfterSave: boolean;
   minimizeToTray: boolean;

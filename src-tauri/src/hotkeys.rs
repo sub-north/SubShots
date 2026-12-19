@@ -38,14 +38,17 @@ pub fn validate(accelerator: &str) -> Result<Shortcut, String> {
     Ok(sc)
 }
 
-/// Registers both shortcuts. Called once from `setup`.
-pub fn register_all(app: &AppHandle, save: &str, toggle: &str) -> Result<(), String> {
+/// Registers all configured shortcuts. Called once from `setup`.
+pub fn register_all(app: &AppHandle, save: &str, save2: &str, toggle: &str) -> Result<(), String> {
     let gs = app.global_shortcut();
     let mut failures = Vec::new();
-    for (action, accelerator) in [("save", save), ("arm/disarm", toggle)] {
+    for (action, accelerator) in [("save", save), ("save (alt)", save2), ("arm/disarm", toggle)] {
+        if accelerator.trim().is_empty() {
+            continue;
+        }
         let result = validate(accelerator).and_then(|shortcut| {
             if gs.is_registered(shortcut) {
-                return Err(format!("{accelerator} for {action} is already assigned in ClipFlow"));
+                return Err(format!("{accelerator} for {action} is already assigned in Sub Shots"));
             }
             gs.register(shortcut)
                 .map_err(|e| format!("could not register {accelerator} for {action}: {e}"))
@@ -65,15 +68,23 @@ pub fn register_all(app: &AppHandle, save: &str, toggle: &str) -> Result<(), Str
     }
 }
 
-/// Registers the new combo (if different) and then drops the old one. Order
+/// Registers the new combo (if non-empty and different) and then drops the old one. Order
 /// matters: registering first means a failed rebind (e.g. another app owns the
 /// combo) leaves the previous hotkey intact instead of disabling it.
 pub fn rebind(app: &AppHandle, previous: &str, next: &str) -> Result<(), String> {
     let gs = app.global_shortcut();
+    let prev_sc = if previous.trim().is_empty() { None } else { parse(previous).ok() };
+    if next.trim().is_empty() {
+        if let Some(prev) = prev_sc {
+            if gs.is_registered(prev) {
+                let _ = gs.unregister(prev);
+            }
+        }
+        return Ok(());
+    }
     let sc = validate(next)?;
-    let prev_sc = parse(previous).ok();
-    if prev_sc.as_ref() == Some(&sc) {
-        return Ok(()); // nothing to do — same combo
+    if prev_sc.as_ref() == Some(&sc) && gs.is_registered(sc) {
+        return Ok(()); // nothing to do — same combo already registered
     }
     gs.register(sc)
         .map_err(|e| format!("could not register {next}: {e}"))?;
@@ -96,16 +107,25 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
     };
     let settings = app_state.settings.read().clone();
 
-    let save_matches = parse(&settings.hotkey_save)
+    let save_1_matches = parse(&settings.hotkey_save)
         .map(|s| &s == shortcut)
         .unwrap_or(false);
+    let save_2_matches = !settings.hotkey_save_2.trim().is_empty()
+        && parse(&settings.hotkey_save_2)
+            .map(|s| &s == shortcut)
+            .unwrap_or(false);
     let toggle_matches = parse(&settings.hotkey_toggle)
         .map(|s| &s == shortcut)
         .unwrap_or(false);
 
-    if save_matches {
-        log::debug!("[clipflow] save hotkey pressed: {}", settings.hotkey_save);
-        let _ = app.emit(EVT_HOTKEY, settings.hotkey_save.clone());
+    if save_1_matches || save_2_matches {
+        let fired = if save_1_matches {
+            &settings.hotkey_save
+        } else {
+            &settings.hotkey_save_2
+        };
+        log::debug!("[clipflow] save hotkey pressed: {fired}");
+        let _ = app.emit(EVT_HOTKEY, fired.clone());
         trigger_save(app.clone());
     } else if toggle_matches {
         log::debug!("[clipflow] arm/disarm hotkey pressed: {}", settings.hotkey_toggle);
@@ -160,7 +180,7 @@ pub fn trigger_save(app: AppHandle) {
                     .as_ref()
                     .map(|g| {
                         let e = g.exe.to_ascii_lowercase();
-                        e.starts_with("clipflow") || e.starts_with("explorer")
+                        (e.starts_with("clipflow") || e.starts_with("sub-shots") || e.starts_with("subshots") || e.starts_with("sub shots")) || e.starts_with("explorer")
                     })
                     .unwrap_or(false);
                 if gated {

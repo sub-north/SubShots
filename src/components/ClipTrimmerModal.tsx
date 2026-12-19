@@ -81,13 +81,28 @@ export default function ClipTrimmerModal({
   const [playing, setPlaying] = useState(false);
   const [dragging, setDragging] = useState<Thumb>(null);
   const [muted, setMuted] = useState(previous?.muted ?? false);
+  const [volume, setVolume] = useState(1);
+  const [volOpen, setVolOpen] = useState(false);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const statusTimerRef = useRef<number | null>(null);
+  const setStatusTemp = useCallback((msg: string, ms = 3500) => {
+    if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+    setStatus(msg);
+    statusTimerRef.current = window.setTimeout(() => {
+      setStatus(null);
+      statusTimerRef.current = null;
+    }, ms);
+  }, []);
+  const isBusy = Boolean(busy || working);
   const [renaming, setRenaming] = useState(previous?.renaming ?? false);
   const [nameDraft, setNameDraft] = useState(previous?.nameDraft ?? clip.file_name);
   const [tagDraft, setTagDraft] = useState(previous?.tagDraft ?? "");
   const [gifOpen, setGifOpen] = useState(previous?.gifOpen ?? false);
   const [gifWidth, setGifWidth] = useState(previous?.gifWidth ?? 480);
   const [gifFps, setGifFps] = useState(previous?.gifFps ?? 15);
+  const [wavePeaks, setWavePeaks] = useState<number[] | null>(null);
   useCaptureDraft(key, (): TrimmerDraft => ({
     start, end, playhead: videoRef.current?.currentTime ?? playhead, playing, muted,
     renaming, nameDraft, tagDraft, gifOpen, gifWidth, gifFps,
@@ -95,6 +110,63 @@ export default function ClipTrimmerModal({
 
   const src = useClipPreview(clip);
   const hasVideo = src.length > 0;
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.volume = volume;
+  }, [volume, src]);
+
+  useEffect(() => {
+    setWavePeaks(null);
+    if (!clip.has_audio || !src) return;
+    let cancelled = false;
+    let closed = false;
+    const ctrl = new AbortController();
+    const ac = new AudioContext();
+    const closeAc = () => {
+      if (closed) return;
+      closed = true;
+      void ac.close();
+    };
+    (async () => {
+      try {
+        const res = await fetch(src, { signal: ctrl.signal });
+        if (!res.ok || cancelled) return;
+        const buf = await res.arrayBuffer();
+        if (cancelled) return;
+        const decoded = await ac.decodeAudioData(buf);
+        if (cancelled) return;
+        const ch0 = decoded.getChannelData(0);
+        const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : null;
+        const bars = 120;
+        const step = Math.max(1, Math.floor(ch0.length / bars));
+        const raw: number[] = [];
+        let max = 0.001;
+        for (let i = 0; i < bars; i++) {
+          const start = i * step;
+          const end = Math.min(ch0.length, start + step);
+          let peak = 0;
+          for (let j = start; j < end; j += 4) {
+            const v = ch1 ? Math.max(Math.abs(ch0[j]), Math.abs(ch1[j])) : Math.abs(ch0[j]);
+            if (v > peak) peak = v;
+          }
+          if (peak > max) max = peak;
+          raw.push(peak);
+        }
+        if (!cancelled) {
+          setWavePeaks(raw.map((v) => v / max));
+        }
+      } catch {
+        // Aborted or decode failed: leave placeholder flat line.
+      } finally {
+        closeAc();
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      closeAc();
+    };
+  }, [clip.has_audio, src]);
 
   const commitRename = useCallback(() => {
     const next = nameDraft.trim();
@@ -218,23 +290,31 @@ export default function ClipTrimmerModal({
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        e.stopPropagation();
+        if (volOpen || gifOpen) {
+          setVolOpen(false);
+          setGifOpen(false);
+        } else {
+          onClose();
+        }
       } else if (e.code === "Space") {
         e.preventDefault();
         togglePlay();
       } else if (e.key === "i" || e.key === "I") {
-        setStart(clamp(playhead, 0, end - 0.2));
+        setStart(clamp(playhead, 0, Math.max(0, end - 0.2)));
       } else if (e.key === "o" || e.key === "O") {
-        setEnd(clamp(playhead, start + 0.2, duration));
+        setEnd(clamp(playhead, Math.min(duration, start + 0.2), duration));
       } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
         seek(clamp(playhead - (e.shiftKey ? 1 : 1 / 60), start, end));
       } else if (e.key === "ArrowRight") {
+        e.preventDefault();
         seek(clamp(playhead + (e.shiftKey ? 1 : 1 / 60), start, end));
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, togglePlay, playhead, start, end, duration, seek]);
+  }, [onClose, togglePlay, playhead, start, end, duration, seek, volOpen, gifOpen]);
 
   const selectionSeconds = Math.max(end - start, 0);
   const estimatedBytes = useMemo(
@@ -248,11 +328,18 @@ export default function ClipTrimmerModal({
   const pct = (t: number) => `${clamp((t / duration) * 100, 0, 100)}%`;
 
   const run = async (label: string, fn: () => Promise<void> | void) => {
+    setWorking(true);
     setStatus(label);
+    let failed = false;
     try {
       await fn();
+    } catch (e) {
+      failed = true;
+      const msg = e instanceof Error ? e.message : String(e);
+      setStatusTemp(msg || "Action failed", 5000);
     } finally {
-      setStatus(null);
+      setWorking(false);
+      if (!failed) setStatus(null);
     }
   };
 
@@ -276,16 +363,16 @@ export default function ClipTrimmerModal({
   return (
     // The overlay scrolls (instead of the app behind it) so the trimmer stays
     // reachable on short windows — App locks the gallery scroll while open.
-    <div className="fixed inset-0 z-50 overflow-y-auto p-4">
+    <div className="fixed inset-0 z-50 overflow-y-auto p-3">
       <div
         className="animate-fade fixed inset-0 bg-[#04050c]/85 backdrop-blur-md"
         onClick={onClose}
       />
 
       <div className="relative flex min-h-full items-center justify-center">
-        <div className="animate-pop panel scanlines relative z-10 flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl ring-glow">
+        <div className="animate-pop panel relative z-10 flex w-full max-w-3xl flex-col overflow-hidden border border-white/12 bg-[#17191F]/95 shadow-[0_32px_90px_-20px_rgba(0,0,0,0.9)]">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/5 px-5 py-3">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-2">
           <div className="flex items-center gap-3">
             <span className="h-2.5 w-2.5 rounded-full bg-fuchsia-400 shadow-[0_0_14px_#ff4fd8]" />
             <div>
@@ -357,7 +444,7 @@ export default function ClipTrimmerModal({
         </div>
 
         {/* Tags editor */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/5 bg-black/20 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.06] bg-black/20 px-4 py-1.5">
           <span className="font-mono text-[9px] tracking-[0.18em] text-slate-600">TAGS</span>
           {clip.tags.map((t) => (
             <span
@@ -394,8 +481,8 @@ export default function ClipTrimmerModal({
           />
         </div>
 
-        {/* Player */}
-        <div className="relative aspect-video w-full bg-black">
+        {/* Player — capped height so timeline + toolbars always fit on screen */}
+        <div className="relative h-[min(44vh,420px)] w-full bg-black">
           {hasVideo ? (
             <video
               ref={videoRef}
@@ -465,19 +552,23 @@ export default function ClipTrimmerModal({
               seek(clamp(t, start, end));
             }}
           >
-            {/* Waveform-ish density bars derived deterministically from the id */}
-            <div className="pointer-events-none absolute inset-0 flex items-end gap-[2px] overflow-hidden rounded-xl px-1 pb-1 opacity-45">
-              {Array.from({ length: 120 }).map((_, i) => {
-                const seed = (i * 9301 + clip.id.length * 49297) % 233280;
-                const h = 12 + ((seed / 233280) * 78);
-                return (
-                  <span
-                    key={i}
-                    className="flex-1 rounded-sm bg-gradient-to-t from-cyan-500/40 to-fuchsia-400/40"
-                    style={{ height: `${h}%` }}
-                  />
-                );
-              })}
+            {/* Real decoded audio waveform (120 peak bars) */}
+            <div className="pointer-events-none absolute inset-0 flex items-end gap-[2px] overflow-hidden px-1 pb-1">
+              {wavePeaks
+                ? wavePeaks.map((p, i) => (
+                    <span
+                      key={i}
+                      className="flex-1 bg-gradient-to-t from-violet-500/55 to-cyan-300/65"
+                      style={{ height: `${Math.max(4, Math.min(94, p * 92))}%` }}
+                    />
+                  ))
+                : Array.from({ length: 120 }).map((_, i) => (
+                    <span
+                      key={i}
+                      className="flex-1 bg-white/10"
+                      style={{ height: clip.has_audio ? "6%" : "2%" }}
+                    />
+                  ))}
             </div>
 
             {/* Dimmed outside-selection regions */}
@@ -534,21 +625,32 @@ export default function ClipTrimmerModal({
             </button>
           </div>
 
-          {/* Micro controls */}
+          {/* Micro controls — compact icons */}
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-slate-500">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 onClick={() => setStart(clamp(playhead, 0, end - 0.2))}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] text-slate-300 transition hover:border-cyan-300/50 hover:text-cyan-200"
+                title="Set In (I)"
+                aria-label="Set In"
+                className="no-drag grid h-7 w-7 place-items-center border border-white/10 bg-white/[0.03] text-cyan-200 transition hover:border-cyan-300/60 hover:bg-cyan-400/15"
               >
-                SET IN · I
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M9 4H5v16h4" />
+                  <path d="M13 12h7M16 9l-3 3 3 3" />
+                </svg>
               </button>
               <button
                 onClick={() => setEnd(clamp(playhead, start + 0.2, duration))}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] text-slate-300 transition hover:border-fuchsia-300/50 hover:text-fuchsia-200"
+                title="Set Out (O)"
+                aria-label="Set Out"
+                className="no-drag grid h-7 w-7 place-items-center border border-white/10 bg-white/[0.03] text-fuchsia-200 transition hover:border-fuchsia-300/60 hover:bg-fuchsia-500/15"
               >
-                SET OUT · O
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M15 4h4v16h-4" />
+                  <path d="M11 12H4M8 9l3 3-3 3" />
+                </svg>
               </button>
+              <div className="mx-0.5 h-4 w-px bg-white/10" />
               {[5, 10, 15, 30].map((s) => (
                 <button
                   key={s}
@@ -558,9 +660,10 @@ export default function ClipTrimmerModal({
                     setEnd(duration);
                     seek(nextStart);
                   }}
-                  className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] transition hover:border-lime-300/50 hover:text-lime-200"
+                  title={`Select last ${s}s`}
+                  className="h-7 border border-white/10 bg-white/[0.02] px-2 text-[9px] tracking-[0.1em] text-slate-300 transition hover:border-violet-400/50 hover:text-violet-100"
                 >
-                  LAST {s}s
+                  {s}s
                 </button>
               ))}
               <button
@@ -569,81 +672,205 @@ export default function ClipTrimmerModal({
                   setEnd(duration);
                   seek(0);
                 }}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] transition hover:border-white/30 hover:text-slate-200"
+                title="Reset selection"
+                aria-label="Reset selection"
+                className="no-drag grid h-7 w-7 place-items-center border border-white/10 bg-white/[0.02] text-slate-400 transition hover:border-white/30 hover:text-white"
               >
-                RESET
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.9">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
               </button>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="relative flex items-center gap-2">
               <button
-                onClick={() => setMuted((m) => !m)}
-                className="rounded border border-white/10 px-2 py-1 tracking-[0.12em] transition hover:border-white/30 hover:text-slate-200"
+                onClick={() => setVolOpen((o) => !o)}
+                title={`Volume ${muted ? "muted" : `${Math.round(volume * 100)}%`} (click to adjust)`}
+                aria-label="Volume"
+                className={cn(
+                  "no-drag grid h-7 w-7 place-items-center border transition",
+                  muted || volume === 0
+                    ? "border-rose-400/50 bg-rose-500/15 text-rose-200"
+                    : "border-white/10 bg-white/[0.02] text-slate-300 hover:border-violet-400/50 hover:text-white",
+                )}
               >
-                {muted ? "UNMUTE" : "MUTE"}
+                {muted || volume === 0 ? (
+                  <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <path d="M4 9v6h4l5 4V5L8 9H4z" />
+                    <path d="M16 9l5 6M21 9l-5 6" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8">
+                    <path d="M4 9v6h4l5 4V5L8 9H4z" />
+                    <path d="M16.5 8.5a5 5 0 0 1 0 7" />
+                  </svg>
+                )}
               </button>
-              <span>SPACE play · ←/→ frame step · ESC close</span>
+              {volOpen && (
+                <div className="no-drag absolute bottom-full right-0 z-30 mb-1.5 flex w-44 items-center gap-2 border border-white/12 bg-[#17191F] px-2.5 py-2 shadow-2xl">
+                  <button
+                    type="button"
+                    onClick={() => setMuted((m) => !m)}
+                    title={muted ? "Unmute" : "Mute"}
+                    className="font-mono text-[9px] text-slate-400 hover:text-white"
+                  >
+                    {muted ? "OFF" : "ON"}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setVolume(v);
+                      if (v > 0 && muted) setMuted(false);
+                      if (v === 0) setMuted(true);
+                    }}
+                    className="cf-range flex-1"
+                  />
+                  <span className="w-8 text-right font-mono text-[9px] text-slate-300">
+                    {muted ? 0 : Math.round(volume * 100)}%
+                  </span>
+                </div>
+              )}
+              <span className="hidden text-[9px] text-slate-600 sm:inline">SPACE · ←/→ · ESC</span>
             </div>
           </div>
         </div>
 
-        {/* Actions */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/5 bg-black/25 px-5 py-4">
-          <div className="font-mono text-[10px] tracking-[0.14em] text-slate-500">
-            {status ? (
-              <span className="text-cyan-300">{status}</span>
-            ) : (
-              <>STREAM COPY · NO RE-ENCODE · KEY-FRAME SNAP</>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+        {/* Share link result popup bar */}
+        {shareUrl && (
+          <div className="mx-4 mt-2 flex items-center justify-between gap-2 border border-violet-400/50 bg-violet-500/12 px-3 py-2 font-mono text-[10px]">
+            <span className="shrink-0 text-violet-300">LINK (24H)</span>
+            <input
+              readOnly
+              value={shareUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              className="min-w-0 flex-1 border border-white/10 bg-black/40 px-2 py-1 text-slate-100 outline-none"
+            />
             <button
-              onClick={() => run("Discarding…", onDiscard)}
-              disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-rose-400/50 hover:text-rose-200 disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(shareUrl);
+                setStatus("Link copied!");
+                window.setTimeout(() => setStatus(null), 2000);
+              }}
+              className="shrink-0 border border-violet-400/50 bg-violet-500/25 px-2.5 py-1 text-violet-100 hover:bg-violet-500/35"
             >
-              DISCARD
+              COPY
             </button>
             <button
-              onClick={() => run("Revealing in Explorer…", onReveal)}
-              disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-cyan-300/50 hover:text-cyan-200 disabled:opacity-50"
+              type="button"
+              onClick={() => setShareUrl(null)}
+              className="shrink-0 px-1 text-slate-400 hover:text-white"
             >
-              OPEN FOLDER
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Actions: Red Delete (left) · Utility icons (middle) · Purple SAVE & SAVE & SHARE (right) */}
+        <div className="mt-2 flex items-center justify-between gap-3 border-t border-white/[0.08] bg-[#14161B]/90 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              onClick={() => run("Deleting…", onDiscard)}
+              disabled={busy}
+              title="Delete clip"
+              aria-label="Delete clip"
+              className="no-drag grid h-9 w-9 shrink-0 place-items-center border border-rose-500/50 bg-rose-500/15 text-rose-200 transition hover:border-rose-400 hover:bg-rose-500/25 disabled:opacity-35"
+            >
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" />
+              </svg>
+            </button>
+            <div className="hidden min-w-0 truncate font-mono text-[10px] tracking-[0.12em] text-slate-500 sm:block">
+              {status ? (
+                <span className="text-violet-300">{status}</span>
+              ) : (
+                <>KEYFRAME SAFE</>
+              )}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {/* Utility icons */}
+            <button
+              onClick={() => run("Splitting at playhead…", () => onSplit(playhead))}
+              disabled={busy || playhead < 0.2 || playhead > duration - 0.2}
+              title="Split at playhead"
+              aria-label="Split at playhead"
+              className="no-drag grid h-9 w-9 place-items-center border border-white/10 bg-white/[0.03] text-amber-200 transition hover:border-amber-300/60 hover:bg-amber-400/15 disabled:opacity-35"
+            >
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <circle cx="6" cy="6" r="3" />
+                <circle cx="6" cy="18" r="3" />
+                <path d="M20 4L8.12 15.88M14.47 14.48L20 20M8.12 8.12L12 12" />
+              </svg>
+            </button>
+
+            <div className="mx-1 h-5 w-px bg-white/10" />
+
+            {/* Utilities & Share */}
+            <button
+              onClick={() => run("Opening folder…", onReveal)}
+              disabled={busy}
+              title="Open folder"
+              aria-label="Open folder"
+              className="no-drag grid h-9 w-9 place-items-center border border-white/10 bg-white/[0.03] text-slate-300 transition hover:border-white/30 hover:text-white disabled:opacity-35"
+            >
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <path d="M3 6h7l2 2h9v10H3V6z" />
+              </svg>
             </button>
             <button
               onClick={() => run("Opening in player…", onOpenExternal)}
               disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-white/30 hover:text-slate-100 disabled:opacity-50"
+              title="Play in external player"
+              aria-label="Play in external player"
+              className="no-drag grid h-9 w-9 place-items-center border border-white/10 bg-white/[0.03] text-slate-300 transition hover:border-white/30 hover:text-white disabled:opacity-35"
             >
-              ▶ PLAY
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <path d="M7 5l12 7-12 7V5z" />
+              </svg>
             </button>
             <button
               onClick={takeSnapshot}
               disabled={busy}
-              className="no-drag rounded-lg border border-white/10 px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] text-slate-300 transition hover:border-amber-300/50 hover:text-amber-200 disabled:opacity-50"
+              title="Save PNG snapshot"
+              aria-label="Save PNG snapshot"
+              className="no-drag grid h-9 w-9 place-items-center border border-white/10 bg-white/[0.03] text-slate-300 transition hover:border-amber-300/50 hover:text-amber-200 disabled:opacity-35"
             >
-              ◉ SNAPSHOT PNG
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <path d="M4 7h4l2-2h4l2 2h4v12H4V7z" />
+                <circle cx="12" cy="13" r="3" />
+              </svg>
             </button>
             <div className="relative">
               <button
                 onClick={() => setGifOpen((v) => !v)}
                 disabled={busy}
+                title="Export GIF"
+                aria-label="Export GIF"
                 className={cn(
-                  "no-drag rounded-lg border px-3.5 py-2 font-mono text-[11px] tracking-[0.14em] transition disabled:opacity-50",
+                  "no-drag grid h-9 w-9 place-items-center border transition disabled:opacity-35",
                   gifOpen
-                    ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
-                    : "border-white/10 text-slate-300 hover:border-lime-300/50 hover:text-lime-200",
+                    ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                    : "border-white/10 bg-white/[0.03] text-slate-300 hover:border-violet-400/50 hover:text-violet-200",
                 )}
               >
-                🎞 GIF
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <rect x="3" y="5" width="18" height="14" />
+                  <path d="M7 5v14M17 5v14M3 10h4M17 10h4M3 14h4M17 14h4" />
+                </svg>
               </button>
               {gifOpen && (
-                <div className="animate-pop absolute bottom-full right-0 z-20 mb-2 w-60 rounded-xl border border-white/10 bg-[#0a0d1a] p-3 shadow-2xl">
-                  <div className="font-mono text-[9px] tracking-[0.2em] text-slate-500">
-                    EXPORT GIF — SHARE THE HIGHLIGHT
+                <div className="animate-pop absolute bottom-full right-0 z-20 mb-2 w-60 border border-white/12 bg-[#17191F] p-3 shadow-2xl">
+                  <div className="font-mono text-[9px] tracking-[0.2em] text-slate-400">
+                    EXPORT GIF
                   </div>
                   <div className="mt-2.5">
-                    <div className="font-mono text-[9px] tracking-[0.14em] text-slate-600">
+                    <div className="font-mono text-[9px] tracking-[0.14em] text-slate-500">
                       WIDTH
                     </div>
                     <div className="mt-1 flex gap-1">
@@ -652,9 +879,9 @@ export default function ClipTrimmerModal({
                           key={w}
                           onClick={() => setGifWidth(w)}
                           className={cn(
-                            "flex-1 rounded-md border px-1 py-1 font-mono text-[10px] transition",
+                            "flex-1 border px-1 py-1 font-mono text-[10px] transition",
                             gifWidth === w
-                              ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
+                              ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
                               : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
                           )}
                         >
@@ -664,16 +891,16 @@ export default function ClipTrimmerModal({
                     </div>
                   </div>
                   <div className="mt-2">
-                    <div className="font-mono text-[9px] tracking-[0.14em] text-slate-600">FPS</div>
+                    <div className="font-mono text-[9px] tracking-[0.14em] text-slate-500">FPS</div>
                     <div className="mt-1 flex gap-1">
                       {[10, 15, 20].map((f) => (
                         <button
                           key={f}
                           onClick={() => setGifFps(f)}
                           className={cn(
-                            "flex-1 rounded-md border px-1 py-1 font-mono text-[10px] transition",
+                            "flex-1 border px-1 py-1 font-mono text-[10px] transition",
                             gifFps === f
-                              ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
+                              ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
                               : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
                           )}
                         >
@@ -691,7 +918,7 @@ export default function ClipTrimmerModal({
                       );
                     }}
                     disabled={selectionSeconds < 0.2}
-                    className="mt-3 w-full rounded-lg border border-lime-300/50 bg-lime-400/15 px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-lime-100 transition hover:bg-lime-400/25 disabled:opacity-40"
+                    className="mt-3 w-full border border-violet-400/50 bg-violet-500/20 px-3 py-1.5 font-mono text-[11px] font-semibold tracking-[0.14em] text-violet-100 transition hover:bg-violet-500/30 disabled:opacity-40"
                   >
                     EXPORT {selectionSeconds.toFixed(1)}s → GIF
                   </button>
@@ -699,26 +926,88 @@ export default function ClipTrimmerModal({
               )}
             </div>
             <button
-              onClick={() => run("Copying to clipboard…", onCopy)}
+              onClick={() => run("Copying video…", onCopy)}
               disabled={busy}
-              className="no-drag rounded-lg border border-fuchsia-300/50 bg-fuchsia-500/15 px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-fuchsia-100 transition hover:bg-fuchsia-500/25 disabled:opacity-50"
+              title="Copy video"
+              aria-label="Copy video"
+              className="no-drag grid h-9 w-9 place-items-center border border-white/10 bg-white/[0.03] text-slate-200 transition hover:border-violet-400/60 hover:bg-violet-500/15 hover:text-violet-100 disabled:opacity-35"
             >
-              COPY VIDEO
+              <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <rect x="9" y="9" width="11" height="11" />
+                <path d="M5 15H4V4h11v1" />
+              </svg>
             </button>
+            <div className="mx-1 h-5 w-px bg-white/10" />
+
+            {/* Primary Purple Save & Save+Share */}
             <button
-              onClick={() => run("Splitting at playhead…", () => onSplit(playhead))}
-              disabled={busy || playhead < 0.2 || playhead > duration - 0.2}
-              title="Cut the clip in two at the playhead (stream copy, no re-encode)"
-              className="no-drag rounded-lg border border-amber-300/50 bg-amber-400/10 px-3.5 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-amber-100 transition hover:bg-amber-400/20 disabled:opacity-50"
-            >
-              ✂ SPLIT AT PLAYHEAD
-            </button>
-            <button
-              onClick={() => run("Trimming (stream copy)…", () => onSaveTrimmed(start, end))}
+              onClick={() => run("Saving trimmed…", () => onSaveTrimmed(start, end))}
               disabled={busy || selectionSeconds < 0.2}
-              className="no-drag rounded-lg border border-cyan-300/60 bg-cyan-400/20 px-4 py-2 font-mono text-[11px] font-semibold tracking-[0.14em] text-cyan-50 transition hover:bg-cyan-400/30 disabled:opacity-50"
+              title="Save trimmed copy"
+              className="no-drag flex h-9 items-center gap-1.5 border border-violet-400/50 bg-violet-500/20 px-3 font-mono text-[10px] font-semibold tracking-[0.14em] text-violet-100 transition hover:border-violet-300 hover:bg-violet-500/30 disabled:opacity-35"
             >
-              SAVE TRIMMED
+              SAVE
+            </button>
+            <button
+              onClick={() => {
+                const inv =
+                  (window as unknown as {
+                    __TAURI__?: {
+                      core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+                    };
+                    __TAURI_INTERNALS__?: {
+                      invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+                    };
+                  }).__TAURI__?.core?.invoke ??
+                  (window as unknown as {
+                    __TAURI_INTERNALS__?: {
+                      invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+                    };
+                  }).__TAURI_INTERNALS__?.invoke;
+                if (!inv) {
+                  setStatusTemp("Share requires desktop app");
+                  return;
+                }
+                void (async () => {
+                  setWorking(true);
+                  try {
+                    const isTrimmed = start > 0.05 || end < duration - 0.05;
+                    let uploadPath = clip.path;
+                    if (isTrimmed) {
+                      setStatus("Trimming selection…");
+                      const res = await inv<{ path: string }>("trim_clip", {
+                        sourcePath: clip.path,
+                        startTime: start,
+                        endTime: end,
+                        overwrite: false,
+                      });
+                      uploadPath = res.path;
+                    }
+                    setStatus("Uploading 24h link…");
+                    const url = await inv<string>("upload_temp_link", {
+                      path: uploadPath,
+                      expiry: "24h",
+                    });
+                    setShareUrl(url);
+                    await navigator.clipboard?.writeText(url).catch(() => undefined);
+                    setStatusTemp("Link ready & copied!", 4500);
+                  } catch (e) {
+                    const msg = e instanceof Error ? e.message : String(e);
+                    setStatusTemp(msg || "Upload failed", 6000);
+                  } finally {
+                    setWorking(false);
+                  }
+                })();
+              }}
+              disabled={isBusy || selectionSeconds < 0.2}
+              title="Trim (if selected), upload 24h link (up to 1 GB) & copy URL"
+              className="no-drag flex h-9 items-center gap-1.5 border border-violet-400/70 bg-violet-600/35 px-3 font-mono text-[10px] font-semibold tracking-[0.14em] text-white transition hover:border-violet-300 hover:bg-violet-500/45 disabled:opacity-35"
+            >
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.9">
+                <path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.4 4.5" />
+                <path d="M14 11a5 5 0 0 0-7.07 0l-2.83 2.83a5 5 0 1 0 7.07 7.07l1.4-1.4" />
+              </svg>
+              <span>SAVE & SHARE</span>
             </button>
           </div>
         </div>

@@ -9,7 +9,7 @@ dist/
 npm-debug.log*
 
 # Release artifacts
-release_v1.0.0/
+release_*/
 
 # Updater signing keys (private key must NEVER be committed)
 .tauri/

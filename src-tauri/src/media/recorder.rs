@@ -120,7 +120,7 @@ impl Codec {
     pub fn as_str(self) -> &'static str {
         match self {
             Codec::H264 => "H.264",
-            Codec::Hevc => "HEVC",
+            Codec::Hevc => "H.265",
         }
     }
 }
@@ -154,7 +154,7 @@ impl Default for RecorderConfig {
             width: 0,
             height: 0,
             bitrate_kbps: 12_000,
-            codec: Codec::H264,
+            codec: Codec::Hevc,
             monitor_index: 0,
             capture_system_audio: true,
             capture_microphone: false,
@@ -550,10 +550,10 @@ pub fn default_output_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(profile) = std::env::var("USERPROFILE") {
-            return PathBuf::from(profile).join("Videos").join("ClipFlow");
+            return PathBuf::from(profile).join("Videos").join("Sub Shots");
         }
     }
-    std::env::temp_dir().join("ClipFlow")
+    std::env::temp_dir().join("Sub Shots")
 }
 
 // ---------------------------------------------------------------------------
@@ -848,7 +848,7 @@ impl CaptureEngine {
             None => cfg.output_dir.clone(),
         };
         std::fs::create_dir_all(&out_dir)?;
-        let stem = format!("ClipFlow_{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
+        let stem = format!("SubShots_{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
         let (file_name, path) = reserve_replay_file(&out_dir, &stem)?;
 
         let duration_hns = match (video.first(), video.last()) {
@@ -1189,7 +1189,7 @@ mod win {
             let duplication = output1.DuplicateOutput(&device).map_err(|e| {
                 if e.code() == DXGI_ERROR_UNSUPPORTED {
                     RecorderError::Other(
-                        "Desktop Duplication is unavailable on this output (hybrid-GPU: run ClipFlow on the GPU driving the display)".into(),
+                        "Desktop Duplication is unavailable on this output (hybrid-GPU: run Sub Shots on the GPU driving the display)".into(),
                     )
                 } else {
                     hr(e)

@@ -5,9 +5,10 @@ import GalleryGrid from "./components/GalleryGrid";
 import Sharing from "./components/Sharing";
 import HudOverlay from "./components/HudOverlay";
 import ProfilesPanel from "./components/ProfilesPanel";
-import SettingsPanel from "./components/SettingsPanel";
+import SettingsModal, { type BackdropMode, type SettingsCategoryId } from "./components/SettingsModal";
 import StatsPanel from "./components/StatsPanel";
 import TitleBar from "./components/TitleBar";
+import brandStamp from "./assets/subbrand.png";
 import { open } from "@tauri-apps/plugin-dialog";
 import { check } from "@tauri-apps/plugin-updater";
 import { DEFAULT_SETTINGS, clipflow } from "./lib/bridge";
@@ -103,7 +104,7 @@ interface Toast {
 }
 
 interface StudioDraft {
-  tab: "pipeline" | "profiles" | "stats" | "settings";
+  tab: "pipeline" | "profiles" | "stats";
   activeClip: ClipMetadata | null;
   activeFlushMs?: number;
   selection: typeof EMPTY_SELECTION;
@@ -113,6 +114,10 @@ interface StudioDraft {
   visibleCount: number;
   scrollTop: number;
 }
+
+const REPLAY_STOPS = [15, 30, 60, 120, 180, 360, 480, 600] as const;
+type ReplayStop = (typeof REPLAY_STOPS)[number];
+const formatStop = (s: number) => (s >= 60 ? `${s / 60}m` : `${s}s`);
 
 const TONE_STYLES: Record<ToastTone, string> = {
   ok: "border-lime-400/40 bg-lime-400/10 text-lime-100",
@@ -132,7 +137,34 @@ export default function App() {
   const [clips, setClips] = useState<ClipMetadata[]>([]);
   const [loadingClips, setLoadingClips] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<StudioDraft["tab"]>(previous?.tab ?? "pipeline");
+  const [tab] = useState<StudioDraft["tab"]>(() =>
+    previous?.tab && ["pipeline", "profiles", "stats"].includes(previous.tab)
+      ? previous.tab
+      : "pipeline",
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [replaySlice, setReplaySlice] = useState<ReplayStop>(() => {
+    try {
+      const saved = Number(localStorage.getItem("subshots.replaySlice"));
+      if ((REPLAY_STOPS as readonly number[]).includes(saved)) return saved as ReplayStop;
+    } catch {
+      /* ignore */
+    }
+    return 30;
+  });
+  const selectReplaySlice = useCallback((s: ReplayStop) => {
+    setReplaySlice(s);
+    try {
+      localStorage.setItem("subshots.replaySlice", String(s));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategoryId>("capture");
+  const openSettingsTo = useCallback((cat: SettingsCategoryId) => {
+    setSettingsCategory(cat);
+    setSettingsOpen(true);
+  }, []);
   const [activeClip, setActiveClip] = useState<ClipMetadata | null>(previous?.activeClip ?? null);
   const [activeFlushMs, setActiveFlushMs] = useState<number | undefined>(previous?.activeFlushMs);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -169,13 +201,65 @@ export default function App() {
   const [powerNow, setPowerNow] = useState<PowerState | null>(null);
   const [onboarding, setOnboarding] = useState<boolean>(() => {
     try {
-      return localStorage.getItem("clipflow.onboarding.seen") !== "1";
+      return localStorage.getItem("subshots.onboarding.v2") !== "1";
     } catch {
       return false;
     }
   });
+  const [shareMode, setShareMode] = useState<string>(() => {
+    try {
+      return localStorage.getItem("subclips-sharing-mode") || "local";
+    } catch {
+      return "local";
+    }
+  });
+  const [sharingOpen, setSharingOpen] = useState(false);
+  const chooseShareMode = useCallback((mode: string) => {
+    setShareMode(mode);
+    try {
+      localStorage.setItem("subclips-sharing-mode", mode);
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const native = clipflow.isTauri();
+  const [backdropMode, setBackdropMode] = useState<BackdropMode>(() => {
+    try {
+      const saved = localStorage.getItem("subshots.backdrop");
+      if (saved === "micaDark" || saved === "tabbedDark" || saved === "none") return saved;
+    } catch {
+      /* ignore */
+    }
+    return "micaDark";
+  });
+  const applyBackdrop = useCallback(
+    async (mode: BackdropMode) => {
+      setBackdropMode(mode);
+      try {
+        localStorage.setItem("subshots.backdrop", mode);
+      } catch {
+        /* ignore */
+      }
+      if (native) {
+        const invoke = (window as unknown as {
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        }).__TAURI_INTERNALS__?.invoke;
+        try {
+          await invoke?.("set_window_backdrop", { mode });
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [native],
+  );
+  useEffect(() => {
+    if (!native) return;
+    void applyBackdrop(backdropMode);
+    // Apply saved backdrop once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [native]);
   const toastId = useRef(0);
   const mainRef = useRef<HTMLElement | null>(null);
   const restoreScroll = useRef(previous?.scrollTop);
@@ -831,7 +915,7 @@ export default function App() {
       return;
     }
     try {
-      const dir = await open({ directory: true, multiple: false, title: "Choose ClipFlow output folder" });
+      const dir = await open({ directory: true, multiple: false, title: "Choose Sub Shots output folder" });
       if (typeof dir === "string" && dir.length > 0) {
         await patchSettings({ outputDir: dir });
         pushToast("ok", "Output folder changed", dir);
@@ -1367,30 +1451,177 @@ export default function App() {
   }, [filtered.length]);
 
   return (
-    <div className="bg-aurora relative flex h-screen w-screen flex-col overflow-hidden bg-[#05060d]">
-      <div className="bg-grid pointer-events-none absolute inset-0 opacity-60" />
+    <div
+      className={cn(
+        "relative flex h-screen w-screen flex-col overflow-hidden transition-colors duration-200",
+        backdropMode === "none" ? "bg-[#181A1D]" : "bg-[#181A1D]/55",
+      )}
+    >
 
-      <TitleBar armed={armed} native={native} version={APP_VERSION} />
-      {native && <Sharing clips={clips} />}
+      <div
+        className={cn(
+          "relative z-20 shrink-0 border-b border-white/[0.08]",
+          backdropMode === "none" ? "bg-[#17191F]" : "bg-[#17191F]/80 backdrop-blur-md",
+        )}
+      >
+        <TitleBar
+          armed={armed}
+          native={native}
+          version={APP_VERSION}
+          profiles={settings.profiles}
+          activeProfileId={activeProfileId}
+          busy={busy}
+          onSelectProfile={(id) => void applyProfile(id)}
+          onManageProfiles={() => openSettingsTo("profiles")}
+          onOpenSettings={() => openSettingsTo("capture")}
+        />
+        <div className="grid gap-0 md:grid-cols-[minmax(0,1fr)_360px]">
+            <BufferStatusCard
+              stats={stats}
+              hotkey={settings.hotkeySave}
+              hotkey2={settings.hotkeySave2 ?? ""}
+              onOpenHotkeys={() => openSettingsTo("workflow")}
+              busy={busy}
+              eco={ecoState}
+              gameOnly={settings.privacyPauseWhenUnfocused}
+              onToggleGameOnly={() =>
+                void patchSettings({ privacyPauseWhenUnfocused: !settings.privacyPauseWhenUnfocused })
+              }
+              micEnabled={settings.captureMicrophone}
+              onToggleMic={() =>
+                void patchSettings({ captureMicrophone: !settings.captureMicrophone })
+              }
+              onToggle={handleToggle}
+              onSave={() => void handleSave()}
+            />
+            <section className="relative h-full overflow-hidden p-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-mono text-[11px] tracking-[0.24em] text-cyan-300">
+                  INSTANT REPLAY
+                </h3>
+                <div className="flex items-center gap-1.5 font-mono text-[9px] tracking-[0.1em]">
+                  {flushStats ? (
+                    <>
+                      <span className="rounded border border-lime-400/30 bg-lime-400/10 px-1.5 py-0.5 text-lime-200">
+                        LAST {flushStats.last.toFixed(1)} MS
+                      </span>
+                      <span className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-slate-400">
+                        AVG {flushStats.avg.toFixed(1)} MS
+                      </span>
+                      <span className="rounded border border-fuchsia-400/30 bg-fuchsia-500/10 px-1.5 py-0.5 text-fuchsia-200">
+                        BEST {flushStats.best.toFixed(1)} MS
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-slate-600">NO FLUSHES THIS SESSION</span>
+                  )}
+                </div>
+              </div>
+
+              <button
+                onClick={() => void handleSave(replaySlice)}
+                disabled={!armed || busy}
+                className={cn(
+                  "group mt-2 w-full border border-fuchsia-400/40 bg-gradient-to-br from-fuchsia-500/25 to-cyan-400/15 px-3 py-2.5 text-left transition",
+                  armed && !busy
+                    ? "hover:border-fuchsia-300/70 hover:from-fuchsia-500/35"
+                    : "cursor-not-allowed opacity-45",
+                )}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[13px] font-semibold tracking-[0.2em] text-fuchsia-100">
+                    SAVE LAST {formatStop(replaySlice).toUpperCase()}
+                  </span>
+                  <kbd className="rounded border border-white/20 bg-black/50 px-2 py-0.5 font-mono text-[10px] tracking-[0.14em] text-slate-200">
+                    {settings.hotkeySave}
+                  </kbd>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                  Flushes the GPU-encoded ring buffer straight to MP4 — target under 50 ms,
+                  no re-encode, no stutter.
+                </p>
+              </button>
+
+              {/* Magnetic snap slider: 15s -> 10m */}
+              <div className="mt-2.5 border border-white/[0.08] bg-black/25 px-3 py-2">
+                <div className="relative flex items-center">
+                  <div className="pointer-events-none absolute inset-x-0 h-[2px] bg-white/10" />
+                  <div
+                    className="pointer-events-none absolute left-0 h-[2px] bg-gradient-to-r from-violet-500 to-fuchsia-400 transition-[width] duration-150 ease-out"
+                    style={{
+                      width: `${(REPLAY_STOPS.indexOf(replaySlice) / (REPLAY_STOPS.length - 1)) * 100}%`,
+                    }}
+                  />
+                  <div className="pointer-events-none absolute inset-x-0 flex justify-between">
+                    {REPLAY_STOPS.map((s) => (
+                      <span
+                        key={s}
+                        className={cn(
+                          "h-2 w-2 border transition",
+                          replaySlice === s
+                            ? "border-violet-200 bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.9)]"
+                            : "border-white/20 bg-[#17191F]",
+                        )}
+                      />
+                    ))}
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={REPLAY_STOPS.length - 1}
+                    step={1}
+                    value={REPLAY_STOPS.indexOf(replaySlice)}
+                    onChange={(e) => {
+                      selectReplaySlice(REPLAY_STOPS[Number(e.target.value)] ?? 30);
+                    }}
+                    aria-label="Replay duration"
+                    className="no-drag relative z-10 h-5 w-full cursor-pointer opacity-0"
+                  />
+                </div>
+                <div className="mt-1 flex justify-between font-mono text-[8px] tracking-[0.06em]">
+                  {REPLAY_STOPS.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => selectReplaySlice(s)}
+                      className={cn(
+                        "transition",
+                        replaySlice === s
+                          ? "font-semibold text-violet-200"
+                          : "text-slate-500 hover:text-slate-300",
+                      )}
+                    >
+                      {formatStop(s)}
+                    </button>
+                  ))}
+                </div>
+                {replaySlice > settings.bufferSeconds && (
+                  <div className="mt-1.5 font-mono text-[9px] text-amber-300/80">
+                    Buffer cap is {formatStop(settings.bufferSeconds)} — raise it in Settings → Capture for full {formatStop(replaySlice)}.
+                  </div>
+                )}
+              </div>
+
+              {sessionSaves > 0 && (
+                <div className="mt-1.5 flex items-center justify-between border border-white/5 bg-black/25 px-2 py-1.5 font-mono text-[10px] tracking-[0.12em] text-slate-500">
+                  <span className="text-slate-400">THIS SESSION</span>
+                  <span className="text-lime-300">
+                    {sessionSaves} CLIP{sessionSaves === 1 ? "" : "S"} · {formatBytes(sessionBytes)}
+                  </span>
+                </div>
+              )}
+
+            </section>
+        </div>
+      </div>
 
       <main
         ref={mainRef}
         className="relative z-10 flex-1 overflow-y-auto"
-        style={activeClip ? { overflowY: "hidden" } : undefined}
+        style={activeClip || settingsOpen || confirmClear || onboarding ? { overflowY: "hidden" } : undefined}
       >
-        <div className="mx-auto grid max-w-[1400px] gap-5 p-5 xl:grid-cols-[minmax(0,1fr)_380px]">
-          {/* -------------------------------------------------- main column */}
-          <div className="space-y-5">
-            <BufferStatusCard
-              stats={stats}
-              hotkey={settings.hotkeySave}
-              busy={busy}
-              eco={ecoState}
-              onToggle={handleToggle}
-              onSave={() => void handleSave()}
-            />
-
-            <section className="space-y-4">
+        <div className="mx-auto max-w-[1500px] space-y-3 p-3">
+            <section className="panel space-y-2.5 p-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <h2 className="font-mono text-[12px] tracking-[0.28em] text-slate-300">
@@ -1704,182 +1935,62 @@ export default function App() {
                 </>
               )}
             </section>
-          </div>
 
-          {/* ----------------------------------------------------- side rail */}
-          <aside className="space-y-4">
-            <section className="panel scanlines relative overflow-hidden rounded-2xl p-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-mono text-[11px] tracking-[0.24em] text-cyan-300">
-                  INSTANT REPLAY
-                </h3>
-                <div className="flex items-center gap-1.5 font-mono text-[9px] tracking-[0.1em]">
-                  {flushStats ? (
-                    <>
-                      <span className="rounded border border-lime-400/30 bg-lime-400/10 px-1.5 py-0.5 text-lime-200">
-                        LAST {flushStats.last.toFixed(1)} MS
-                      </span>
-                      <span className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-slate-400">
-                        AVG {flushStats.avg.toFixed(1)} MS
-                      </span>
-                      <span className="rounded border border-fuchsia-400/30 bg-fuchsia-500/10 px-1.5 py-0.5 text-fuchsia-200">
-                        BEST {flushStats.best.toFixed(1)} MS
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-slate-600">NO FLUSHES THIS SESSION</span>
-                  )}
-                </div>
-              </div>
-
-              <button
-                onClick={() => void handleSave()}
-                disabled={!armed || busy}
-                className={cn(
-                  "group mt-3 w-full rounded-xl border border-fuchsia-400/40 bg-gradient-to-br from-fuchsia-500/25 to-cyan-400/15 px-4 py-4 text-left transition",
-                  armed && !busy
-                    ? "hover:border-fuchsia-300/70 hover:from-fuchsia-500/35"
-                    : "cursor-not-allowed opacity-45",
-                )}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[13px] font-semibold tracking-[0.2em] text-fuchsia-100">
-                    SAVE LAST {settings.bufferSeconds}s
-                  </span>
-                  <kbd className="rounded border border-white/20 bg-black/50 px-2 py-0.5 font-mono text-[10px] tracking-[0.14em] text-slate-200">
-                    {settings.hotkeySave}
-                  </kbd>
-                </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
-                  Flushes the GPU-encoded ring buffer straight to MP4 — target under 50 ms,
-                  no re-encode, no stutter.
-                </p>
-              </button>
-
-              <div className="mt-3 grid grid-cols-3 gap-2">
-                {[15, 30, 60].map((s) => (
-                  <button
-                    key={s}
-                    disabled={!armed || busy}
-                    onClick={() => void handleSave(s)}
-                    className="rounded-lg border border-white/10 bg-black/30 px-2 py-2 font-mono text-[11px] text-slate-300 transition hover:border-cyan-300/40 hover:text-cyan-200 disabled:opacity-40"
-                  >
-                    LAST {s}s
-                  </button>
-                ))}
-              </div>
-
-              {sessionSaves > 0 && (
-                <div className="mt-2 flex items-center justify-between rounded-lg border border-white/5 bg-black/25 px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-slate-500">
-                  <span className="text-slate-400">THIS SESSION</span>
-                  <span className="text-lime-300">
-                    {sessionSaves} CLIP{sessionSaves === 1 ? "" : "S"} · {formatBytes(sessionBytes)}
-                  </span>
-                </div>
-              )}
-
-              <div
-                title={foreground ? `${foreground.exe} — ${foreground.title}` : "No game focused"}
-                className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-white/5 bg-black/25 px-3 py-2 font-mono text-[10px] tracking-[0.12em] text-slate-500"
-              >
-                <span className="shrink-0 text-slate-400">GAME</span>
-                <span className="min-w-0 flex-1 truncate text-right text-cyan-200">
-                  {foreground ? foreground.exe : "—"}
-                </span>
-                <span className="shrink-0 text-slate-400">PROFILE</span>
-                <span
-                  className={cn(
-                    "shrink-0",
-                    activeProfileId ? "text-lime-300" : "text-slate-300",
-                  )}
-                >
-                  {activeProfileId
-                    ? (settings.profiles.find((p) => p.id === activeProfileId)?.name ?? activeProfileId)
-                    : "GLOBAL"}
-                </span>
-              </div>
-
-              {/* Quick profile switch — one click, no Settings needed. */}
-              {settings.profiles.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {settings.profiles.map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => void applyProfile(p.id)}
-                      disabled={busy}
-                      title={`${p.name} — ${p.bufferSeconds >= 60 ? `${p.bufferSeconds / 60}m` : `${p.bufferSeconds}s`} buffer · ${(
-                        p.bitrateKbps / 1000
-                      ).toFixed(0)} Mb/s · ${p.codec.toUpperCase()}`}
-                      className={cn(
-                        "rounded-md border px-2 py-1 font-mono text-[10px] tracking-[0.1em] transition",
-                        activeProfileId === p.id
-                          ? "border-lime-300/60 bg-lime-400/15 text-lime-100"
-                          : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
-                      )}
-                    >
-                      {p.name.toUpperCase()}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            <div className="grid grid-cols-4 gap-1.5">
-              {(["pipeline", "profiles", "stats", "settings"] as const).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => setTab(t)}
-                  className={cn(
-                    "rounded-lg border px-1.5 py-2 font-mono text-[10px] tracking-[0.12em] transition",
-                    tab === t
-                      ? "border-cyan-300/50 bg-cyan-400/15 text-cyan-100"
-                      : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
-                  )}
-                >
-                  {t === "pipeline" ? "PIPELINE" : t === "profiles" ? "PROFILES" : t === "stats" ? "STATS" : "SETTINGS"}
-                </button>
-              ))}
-            </div>
-
-            {tab === "settings" ? (
-              <SettingsPanel
-                settings={settings}
-                stats={stats}
-                monitors={monitors}
-                version={APP_VERSION}
-                native={native}
-                power={powerNow}
-                onChange={(p) => void patchSettings(p)}
-                onRestartEngine={() => void restartEngine()}
-                onOpenFolder={() => void clipflow.openOutputFolder()}
-                onChooseFolder={() => void chooseOutputFolder()}
-                updateProgress={updateProgress}
-                onCheckForUpdates={() => void checkForUpdates()}
-                onSimulateDeviceLoss={() => {
-                  clipflow.simulateDeviceLoss();
-                  pushToast("warn", "Simulating DXGI_ERROR_ACCESS_LOST", "Rebuilding D3D11 device + duplication…");
-                }}
-              />
-            ) : tab === "profiles" ? (
-              <ProfilesPanel
-                settings={settings}
-                foreground={foreground}
-                activeProfileId={activeProfileId}
-                onChange={(p) => void patchSettings(p)}
-                onApplyProfile={(id) => void applyProfile(id)}
-                onSaveProfile={saveProfile}
-                onDeleteProfile={(id) => void deleteProfile(id)}
-                onSetProfileMap={(map) => void setProfileMap(map)}
-                onRefreshForeground={() => void refreshForeground()}
-              />
-            ) : tab === "stats" ? (
-              <StatsPanel clips={clips} />
-            ) : (
-              <PipelinePanel stats={stats} />
-            )}
-          </aside>
         </div>
       </main>
+
+      {/* Redesigned Settings modal */}
+      <SettingsModal
+        open={settingsOpen}
+        initialCategory={settingsCategory}
+        onClose={() => setSettingsOpen(false)}
+        onRerunOnboarding={() => {
+          setSettingsOpen(false);
+          setOnboarding(true);
+        }}
+        settings={settings}
+        stats={stats}
+        monitors={monitors}
+        version={APP_VERSION}
+        native={native}
+        power={powerNow}
+        backdropMode={backdropMode}
+        onBackdropChange={(m) => void applyBackdrop(m)}
+        onChange={(p) => void patchSettings(p)}
+        onRestartEngine={() => void restartEngine()}
+        onOpenFolder={() => void clipflow.openOutputFolder()}
+        onChooseFolder={() => void chooseOutputFolder()}
+        updateProgress={updateProgress}
+        onCheckForUpdates={() => void checkForUpdates()}
+        onSimulateDeviceLoss={() => {
+          clipflow.simulateDeviceLoss();
+          pushToast("warn", "Simulating DXGI_ERROR_ACCESS_LOST", "Rebuilding D3D11 device + duplication…");
+        }}
+        profilesSlot={
+          <ProfilesPanel
+            settings={settings}
+            foreground={foreground}
+            activeProfileId={activeProfileId}
+            onChange={(p) => void patchSettings(p)}
+            onApplyProfile={(id) => void applyProfile(id)}
+            onSaveProfile={saveProfile}
+            onDeleteProfile={(id) => void deleteProfile(id)}
+            onSetProfileMap={(map) => void setProfileMap(map)}
+            onRefreshForeground={() => void refreshForeground()}
+          />
+        }
+        pipelineSlot={<PipelinePanel stats={stats} />}
+        statsSlot={<StatsPanel clips={clips} />}
+        sharingSlot={
+          <Sharing
+            clips={clips}
+            mode={shareMode}
+            onMode={chooseShareMode}
+            open={sharingOpen}
+            onOpen={setSharingOpen}
+          />
+        }
+      />
 
       {/* Toasts */}
       <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-80 flex-col gap-2">
@@ -1938,7 +2049,7 @@ export default function App() {
             </div>
             <p className="mt-2 text-[12px] leading-relaxed text-slate-400">
               This permanently removes all {clips.length} clip
-              {clips.length === 1 ? "" : "s"} from the ClipFlow folder. This cannot
+              {clips.length === 1 ? "" : "s"} from the Sub Shots folder. This cannot
               be undone.
             </p>
             <div className="mt-4 flex justify-end gap-2">
@@ -1960,17 +2071,24 @@ export default function App() {
         </div>
       )}
 
-      {/* First-run onboarding */}
+      {/* First-run onboarding: mode + quick setup */}
       {onboarding && (
         <OnboardingOverlay
-          hotkeySave={settings.hotkeySave}
-          hotkeyToggle={settings.hotkeyToggle}
-          onDismiss={() => {
+          initialMode={shareMode === "share" ? "share" : "local"}
+          settings={settings}
+          onChange={(p) => void patchSettings(p)}
+          onChooseFolder={() => void chooseOutputFolder()}
+          onDone={(mode) => {
             setOnboarding(false);
             try {
-              localStorage.setItem("clipflow.onboarding.seen", "1");
+              localStorage.setItem("subshots.onboarding.v2", "1");
             } catch {
               /* ignore */
+            }
+            chooseShareMode(mode);
+            if (mode === "share") {
+              openSettingsTo("account");
+              setSharingOpen(true);
             }
           }}
         />
@@ -1979,7 +2097,7 @@ export default function App() {
   );
 }
 
-/** Live view of the capture → encode → buffer → mux pipeline. */
+/** Live view of the capture -> encode -> buffer -> mux pipeline (compact). */
 function PipelinePanel({ stats }: { stats: EngineStats }) {
   const armed = stats.state === "buffering" || stats.state === "flushing";
   const stages = [
@@ -2006,7 +2124,7 @@ function PipelinePanel({ stats }: { stats: EngineStats }) {
     {
       name: "WASAPI loopback + AAC",
       detail: stats.audio_error
-        ? `⚠ ${stats.audio_error}`
+        ? stats.audio_error
         : stats.audio_system
           ? `48 kHz stereo · drift ${stats.audio_drift_ms.toFixed(2)} ms`
           : "disabled",
@@ -2014,134 +2132,260 @@ function PipelinePanel({ stats }: { stats: EngineStats }) {
     },
     {
       name: "MP4 sink writer",
-      detail: "Pass-through mux on Alt+C · < 50 ms target",
+      detail: "Pass-through mux on hotkey · < 50 ms target",
       ok: armed,
     },
   ];
 
   return (
-    <section className="panel rounded-2xl p-4">
-      <h3 className="font-mono text-[11px] tracking-[0.24em] text-lime-300">
+    <section className="p-1">
+      <h3 className="font-mono text-[10px] tracking-[0.24em] text-lime-300">
         LIVE PIPELINE
       </h3>
-      <ol className="mt-3 space-y-2.5">
-        {stages.map((s, i) => (
-          <li key={s.name} className="flex gap-3">
-            <div className="flex flex-col items-center">
-              <span
-                className={cn(
-                  "mt-1 h-2 w-2 shrink-0 rounded-full transition",
-                  s.ok ? "bg-lime-400 shadow-[0_0_10px_#76ff9c]" : "bg-slate-700",
-                )}
-              />
-              {i < stages.length - 1 && (
-                <span
-                  className={cn(
-                    "mt-1 w-px flex-1",
-                    s.ok ? "bg-lime-400/30" : "bg-slate-800",
-                  )}
-                />
+      <div className="mt-2 grid gap-x-5 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
+        {stages.map((s) => (
+          <div key={s.name} className="flex items-start gap-2">
+            <span
+              className={cn(
+                "mt-1 h-1.5 w-1.5 shrink-0",
+                s.ok ? "bg-lime-400 shadow-[0_0_8px_#76ff9c]" : "bg-slate-700",
               )}
+            />
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="text-[10px] font-medium text-slate-200">{s.name}</div>
+              <div className="truncate font-mono text-[9px] text-slate-500">{s.detail}</div>
             </div>
-            <div className="min-w-0 pb-1.5">
-              <div className="text-[12px] font-medium text-slate-200">{s.name}</div>
-              <div className="truncate font-mono text-[10px] text-slate-500">{s.detail}</div>
-            </div>
-          </li>
+          </div>
         ))}
-      </ol>
+      </div>
 
-      <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px]">
-        <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-          <div className="tracking-[0.16em] text-slate-600">RING FRAMES</div>
-          <div className="mt-1 text-slate-200">{stats.ring_frames}</div>
+      <div className="mt-2 grid grid-cols-2 gap-1.5 font-mono text-[9px] sm:max-w-xs">
+        <div className="border border-white/5 bg-black/25 px-2 py-1.5">
+          <div className="tracking-[0.14em] text-slate-600">RING FRAMES</div>
+          <div className="mt-0.5 text-slate-200">{stats.ring_frames}</div>
         </div>
-        <div className="rounded-lg border border-white/5 bg-black/25 px-3 py-2">
-          <div className="tracking-[0.16em] text-slate-600">DEVICE RESETS</div>
-          <div className="mt-1 text-slate-200">{stats.device_resets}</div>
+        <div className="border border-white/5 bg-black/25 px-2 py-1.5">
+          <div className="tracking-[0.14em] text-slate-600">DEVICE RESETS</div>
+          <div className="mt-0.5 text-slate-200">{stats.device_resets}</div>
         </div>
       </div>
     </section>
   );
 }
 
-/** First-run overlay: teaches the two hotkeys before the user alt-tabs away. */
+/** First-run screen: 2-step setup matching Browser Charcoal + violet theme. */
 function OnboardingOverlay({
-  hotkeySave,
-  hotkeyToggle,
-  onDismiss,
+  initialMode,
+  settings,
+  onChange,
+  onChooseFolder,
+  onDone,
 }: {
-  hotkeySave: string;
-  hotkeyToggle: string;
-  onDismiss: () => void;
+  initialMode: "local" | "share";
+  settings: AppSettings;
+  onChange: (patch: Partial<AppSettings>) => void;
+  onChooseFolder: () => void;
+  onDone: (mode: "local" | "share") => void;
 }) {
-  const steps = [
-    {
-      kbd: hotkeySave,
-      title: "Save the last moments",
-      body: "Flushes the GPU-encoded ring buffer to an MP4 in under 50 ms — mid-game, without alt-tabbing.",
-      tone: "border-cyan-300/40 text-cyan-200",
-    },
-    {
-      kbd: hotkeyToggle,
-      title: "Arm / disarm the buffer",
-      body: "Toggles the rolling history in RAM. Leave it armed while you play; it costs under 100 MB.",
-      tone: "border-lime-300/40 text-lime-200",
-    },
-    {
-      kbd: "Videos\\ClipFlow",
-      title: "Everything lands in one folder",
-      body: "Clips, trims and snapshots are stored in %USERPROFILE%\\Videos\\ClipFlow. No cloud, no account.",
-      tone: "border-fuchsia-300/40 text-fuchsia-200",
-    },
-  ];
+  const [step, setStep] = useState<1 | 2>(1);
+  const [mode, setMode] = useState<"local" | "share">(initialMode);
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
-      <div className="animate-fade absolute inset-0 bg-[#04050c]/92 backdrop-blur-xl" />
-      <div className="animate-pop panel noise relative z-10 w-full max-w-lg rounded-2xl p-6">
-        <div className="flex items-center gap-3">
-          <div className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-cyan-400 to-fuchsia-500 shadow-[0_0_24px_-4px_#5eeaff]">
-            <svg viewBox="0 0 24 24" className="h-5 w-5 text-black" fill="currentColor">
-              <path d="M8 5v14l11-7z" />
-            </svg>
-          </div>
-          <div>
-            <div className="font-mono text-sm font-semibold tracking-[0.24em] text-slate-100">
-              CLIPFLOW 1.1
-            </div>
-            <div className="mt-0.5 font-mono text-[10px] tracking-[0.18em] text-slate-500">
-              INSTANT REPLAY · THREE MOVES
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-5 space-y-3">
-          {steps.map((s, i) => (
-            <div
-              key={s.title}
-              className="flex items-start gap-3 rounded-xl border border-white/8 bg-black/30 p-3"
-            >
-              <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border border-white/15 font-mono text-[10px] text-slate-400">
-                {i + 1}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-medium text-slate-100">{s.title}</div>
-                <div className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{s.body}</div>
+    <div className="no-drag fixed inset-0 z-[80] overflow-y-auto p-4">
+      <div className="animate-fade fixed inset-0 bg-black/60 backdrop-blur-md" />
+      <div className="relative flex min-h-full items-center justify-center">
+      <div className="animate-pop relative z-10 w-full max-w-xl border border-white/12 bg-[#17191F]/95 p-6 shadow-[0_32px_90px_-20px_rgba(0,0,0,0.9)] backdrop-blur-xl">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
+          <div className="flex items-center gap-3.5">
+            <img
+              src={brandStamp}
+              alt="Sub Shots"
+              className="h-12 w-12 shrink-0 object-contain drop-shadow-[0_0_20px_rgba(139,92,246,0.65)]"
+            />
+            <div>
+              <div className="font-mono text-lg font-bold tracking-[0.24em] text-white">
+                SUB SHOTS
               </div>
-              <kbd className={cn("shrink-0 rounded border bg-black/50 px-2 py-1 font-mono text-[10px] tracking-[0.12em]", s.tone)}>
-                {s.kbd}
-              </kbd>
+              <div className="mt-0.5 font-mono text-[9px] tracking-[0.18em] text-slate-500">
+                STEP {step} OF 2 · {step === 1 ? "CHOOSE MODE" : "QUICK SETUP"}
+              </div>
             </div>
-          ))}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className={cn("h-1.5 w-6 transition", step === 1 ? "bg-violet-400" : "bg-white/15")} />
+            <span className={cn("h-1.5 w-6 transition", step === 2 ? "bg-violet-400" : "bg-white/15")} />
+          </div>
         </div>
 
-        <button
-          onClick={onDismiss}
-          className="mt-5 w-full rounded-xl border border-cyan-300/50 bg-cyan-400/15 py-2.5 font-mono text-[11px] font-semibold tracking-[0.2em] text-cyan-100 transition hover:bg-cyan-400/25"
-        >
-          GOT IT — START CLIPPING
-        </button>
+        {step === 1 ? (
+          <>
+            <p className="mt-4 text-[12px] leading-relaxed text-slate-400">
+              GPU ring buffer to MP4 in one hotkey. Pick how you want to run Sub Shots — you can change this anytime in <span className="text-slate-200">Settings</span>.
+            </p>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("local");
+                  setStep(2);
+                }}
+                className={cn(
+                  "group border p-4 text-left transition",
+                  mode === "local"
+                    ? "border-violet-400/60 bg-violet-500/12"
+                    : "border-white/10 bg-black/20 hover:border-white/25",
+                )}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="grid h-8 w-8 place-items-center border border-white/15 bg-white/5 text-slate-100">
+                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+                      <rect x="3" y="4" width="18" height="12" />
+                      <path d="M8 20h8M12 16v4M9 10l2.2 2.2L15.5 7.5" />
+                    </svg>
+                  </span>
+                  <span className="font-mono text-[12px] font-semibold tracking-[0.16em] text-white">
+                    LOCAL ONLY
+                  </span>
+                </div>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-slate-400">
+                  Save clips strictly to this PC. No account, no cloud, zero telemetry.
+                </p>
+                <div className="mt-3 font-mono text-[9px] tracking-[0.14em] text-violet-300">
+                  RECOMMENDED →
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("share");
+                  setStep(2);
+                }}
+                className={cn(
+                  "group border p-4 text-left transition",
+                  mode === "share"
+                    ? "border-violet-400/60 bg-violet-500/12"
+                    : "border-white/10 bg-black/20 hover:border-white/25",
+                )}
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="grid h-8 w-8 place-items-center border border-violet-400/40 bg-violet-500/15 text-violet-200">
+                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6">
+                      <path d="M4 14a4 4 0 0 1 1-7.9A5.5 5.5 0 0 1 15.5 6a4.5 4.5 0 0 1 4.5 4.5A3.5 3.5 0 0 1 16.5 14H4Z" />
+                      <path d="M9 19h6M12 14v6" />
+                    </svg>
+                  </span>
+                  <span className="font-mono text-[12px] font-semibold tracking-[0.16em] text-violet-100">
+                    LOCAL + SHARE
+                  </span>
+                </div>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-slate-400">
+                  Everything local, plus optional private expiring watch links via your Cloudflare account.
+                </p>
+                <div className="mt-3 font-mono text-[9px] tracking-[0.14em] text-violet-300">
+                  LINK ACCOUNT NEXT →
+                </div>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="mt-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
+                    OUTPUT FOLDER
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-slate-200">
+                    {settings.outputDir}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onChooseFolder}
+                  className="shrink-0 border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-[10px] tracking-[0.14em] text-slate-200 transition hover:border-violet-400/50 hover:text-white"
+                >
+                  CHANGE
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
+                <div>
+                  <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
+                    VIDEO CODEC
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    H.265 (HEVC) saves ~35% space at the same quality.
+                  </div>
+                </div>
+                <div className="flex gap-1">
+                  {(["hevc", "h264"] as const).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => onChange({ codec: c })}
+                      className={cn(
+                        "border px-2.5 py-1 font-mono text-[10px] tracking-[0.1em] transition",
+                        settings.codec === c
+                          ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                          : "border-white/10 text-slate-400 hover:text-slate-200",
+                      )}
+                    >
+                      {c === "hevc" ? "H.265" : "H.264"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 border border-white/[0.08] bg-black/20 px-3.5 py-2.5">
+                <div>
+                  <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
+                    MICROPHONE
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    Toggle anytime from the main page too.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onChange({ captureMicrophone: !settings.captureMicrophone })}
+                  className={cn(
+                    "border px-3 py-1 font-mono text-[10px] tracking-[0.14em] transition",
+                    settings.captureMicrophone
+                      ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                      : "border-white/10 text-slate-400 hover:text-slate-200",
+                  )}
+                >
+                  {settings.captureMicrophone ? "ON" : "OFF"}
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-between gap-3 border-t border-white/[0.08] pt-4">
+              <button
+                type="button"
+                onClick={() => setStep(1)}
+                className="border border-white/10 px-3.5 py-2 font-mono text-[10px] tracking-[0.14em] text-slate-400 transition hover:border-white/25 hover:text-slate-100"
+              >
+                ← BACK
+              </button>
+              <button
+                type="button"
+                onClick={() => onDone(mode)}
+                className="border border-violet-400/60 bg-violet-500/25 px-5 py-2 font-mono text-[11px] font-semibold tracking-[0.16em] text-white transition hover:bg-violet-500/35"
+              >
+                {mode === "share" ? "FINISH & LINK CLOUDFLARE →" : "START SUB SHOTS"}
+              </button>
+            </div>
+          </>
+        )}
+
+        <div className="mt-4 font-mono text-[9px] tracking-[0.12em] text-slate-600">
+          SUB SHOTS · SAVE HOTKEY: {settings.hotkeySave.toUpperCase()}
+        </div>
+      </div>
       </div>
     </div>
   );

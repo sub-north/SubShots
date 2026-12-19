@@ -11,7 +11,7 @@ pub fn studio_focused(app: &AppHandle) -> bool {
 /// fullscreen game or Windows presentation settings suppress the popup.
 pub fn remember_saved_clip(app: &AppHandle, file_name: &str) {
     if let Some(tray) = app.tray_by_id("clipflow-tray") {
-        let tooltip = format!("ClipFlow\nLast saved: {file_name}");
+        let tooltip = format!("Sub Shots\nLast saved: {file_name}");
         match tray.set_tooltip(Some(tooltip)) {
             Ok(()) => log::debug!("updated native tray confirmation: {file_name}"),
             Err(e) => log::warn!("could not update the tray confirmation: {e}"),
@@ -128,7 +128,7 @@ mod windows_shell {
         // returns a shared handle owned by the module.
         let icon = LoadIconW(GetModuleHandleW(None)?, IDI_APPLICATION)
             .or_else(|_| LoadIconW(None, IDI_APPLICATION))?;
-        notice.SetIconInfo(icon, w!("ClipFlow"))?;
+        notice.SetIconInfo(icon, w!("Sub Shots"))?;
         let mut flags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
         if !n.sound {
             flags |= NIIF_NOSOUND;

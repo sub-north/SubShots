@@ -84,5 +84,5 @@ export class PrivacyGateHysteresis {
 export function shouldGateForForeground(exe: string | null | undefined): boolean {
   if (!exe) return false;
   const lower = exe.toLowerCase();
-  return lower.startsWith("clipflow") || lower.startsWith("explorer");
+  return lower.startsWith("clipflow") || lower.startsWith("sub-shots") || lower.startsWith("subshots") || lower.startsWith("sub shots") || lower.startsWith("explorer");
 }

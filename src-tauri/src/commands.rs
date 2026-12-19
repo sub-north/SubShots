@@ -189,7 +189,7 @@ pub fn set_buffer_seconds(state: State<'_, AppState>, seconds: u32) -> Result<()
 /// folder.
 fn game_folder_name(exe: &str) -> Option<String> {
     let exe = exe.to_ascii_lowercase();
-    if exe.starts_with("clipflow") {
+    if exe.starts_with("clipflow") || exe.starts_with("sub-shots") || exe.starts_with("subshots") || exe.starts_with("sub shots") {
         return None;
     }
     let stem = match exe.rfind('.') {
@@ -241,7 +241,7 @@ pub fn privacy_should_gate() -> bool {
 }
 
 pub(crate) fn is_desktop(exe: &str) -> bool {
-    exe.starts_with("clipflow") || exe.starts_with("explorer")
+    (exe.starts_with("clipflow") || exe.starts_with("sub-shots") || exe.starts_with("subshots") || exe.starts_with("sub shots")) || exe.starts_with("explorer")
 }
 
 /// When privacy mode is on and the foreground is positively the desktop or
@@ -687,15 +687,22 @@ pub fn rename_clip(
         .chars()
         .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
         .collect();
-    let name = if sanitized.to_ascii_lowercase().ends_with(".mp4") {
-        sanitized
+    let stem = sanitized.trim().trim_end_matches('.');
+    if stem.is_empty() {
+        return Err("clip name cannot be empty".to_string());
+    }
+    let name = if stem.to_ascii_lowercase().ends_with(".mp4") {
+        stem.to_string()
     } else {
-        format!("{sanitized}.mp4")
+        format!("{stem}.mp4")
     };
     let dest = src
         .parent()
         .ok_or_else(|| "clip has no parent directory".to_string())?
         .join(name);
+    if dest != src && dest.exists() {
+        return Err(format!("a clip named '{}' already exists", dest.file_name().unwrap_or_default().to_string_lossy()));
+    }
     std::fs::rename(&src, &dest).map_err(|e| e.to_string())?;
     // Keep favourites/tags attached to the clip across the rename: the sidecar
     // is keyed by path, so the entry moves to the new path.
@@ -932,6 +939,7 @@ pub struct SettingsPatch {
     pub autostart_buffer: Option<bool>,
     pub play_save_sound: Option<bool>,
     pub hotkey_save: Option<String>,
+    pub hotkey_save_2: Option<String>,
     pub hotkey_toggle: Option<String>,
     pub always_on_top: Option<bool>,
     pub auto_switch_profiles: Option<bool>,
@@ -959,28 +967,43 @@ pub fn update_settings(
     // Hotkeys must be re-registered with the OS before we persist them — if
     // another app owns the combo the whole patch fails and nothing is written.
     // Conflicts are rejected up front so one combo can never drive both actions.
-    if let (Some(a), Some(b)) = (patch.hotkey_save.as_ref(), patch.hotkey_toggle.as_ref()) {
-        if a == b {
-            return Err(format!(
-                "save and arm/disarm hotkeys cannot share the same combo '{a}'"
-            ));
-        }
+    let next_save = patch.hotkey_save.as_deref().unwrap_or(&s.hotkey_save).trim();
+    let next_save_2 = patch.hotkey_save_2.as_deref().unwrap_or(&s.hotkey_save_2).trim();
+    let next_toggle = patch.hotkey_toggle.as_deref().unwrap_or(&s.hotkey_toggle).trim();
+    if next_save.is_empty() {
+        return Err("primary save hotkey cannot be empty".to_string());
     }
-    if let Some(v) = patch.hotkey_save.as_ref() {
-        if v == &s.hotkey_toggle {
-            return Err(format!("'{v}' is already used by the arm/disarm hotkey"));
-        }
+    if next_toggle.is_empty() {
+        return Err("arm/disarm hotkey cannot be empty".to_string());
     }
-    if let Some(v) = patch.hotkey_toggle.as_ref() {
-        if v == &s.hotkey_save {
-            return Err(format!("'{v}' is already used by the save hotkey"));
-        }
+    let sc_save = crate::hotkeys::validate(next_save)?;
+    let sc_toggle = crate::hotkeys::validate(next_toggle)?;
+    let sc_save_2 = if next_save_2.is_empty() {
+        None
+    } else {
+        Some(crate::hotkeys::validate(next_save_2)?)
+    };
+    if sc_save == sc_toggle {
+        return Err(format!("save and arm/disarm hotkeys cannot share '{next_save}'"));
+    }
+    if sc_save_2.as_ref() == Some(&sc_save) {
+        return Err(format!("alternate save hotkey cannot match primary '{next_save}'"));
+    }
+    if sc_save_2.as_ref() == Some(&sc_toggle) {
+        return Err(format!("alternate save hotkey cannot match arm/disarm '{next_toggle}'"));
     }
     if let Some(v) = patch.hotkey_save {
+        let v = v.trim().to_string();
         crate::hotkeys::rebind(&app, &s.hotkey_save, &v)?;
         s.hotkey_save = v;
     }
+    if let Some(v) = patch.hotkey_save_2 {
+        let v = v.trim().to_string();
+        crate::hotkeys::rebind(&app, &s.hotkey_save_2, &v)?;
+        s.hotkey_save_2 = v;
+    }
     if let Some(v) = patch.hotkey_toggle {
+        let v = v.trim().to_string();
         crate::hotkeys::rebind(&app, &s.hotkey_toggle, &v)?;
         s.hotkey_toggle = v;
     }
@@ -1529,6 +1552,89 @@ mod clipboard {
 #[tauri::command]
 pub fn simulate_device_loss(state: State<'_, AppState>) {
     state.engine.simulate_device_loss();
+}
+
+#[tauri::command]
+pub fn set_window_backdrop(app: AppHandle, mode: String) -> Result<(), String> {
+    use tauri::window::{Effect, EffectsBuilder};
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not open".to_string())?;
+    let effects = match mode.as_str() {
+        "micaDark" => Some(EffectsBuilder::new().effect(Effect::MicaDark).build()),
+        "tabbedDark" => Some(EffectsBuilder::new().effect(Effect::TabbedDark).build()),
+        "none" => None,
+        other => return Err(format!("unknown backdrop mode: {other}")),
+    };
+    window.set_effects(effects).map_err(|e| e.to_string())
+}
+
+/// Uploads a local clip to Litterbox (free, zero-account, up to 1 GB, auto-expiring)
+/// and returns the direct MP4 URL so users can bypass Discord's upload limit in 1 click.
+#[tauri::command]
+pub async fn upload_temp_link(
+    state: State<'_, AppState>,
+    path: String,
+    expiry: Option<String>,
+) -> Result<String, String> {
+    let root = state.output_dir();
+    let expiry = match expiry.as_deref().unwrap_or("24h") {
+        "1h" => "1h",
+        "12h" => "12h",
+        "24h" => "24h",
+        "72h" => "72h",
+        other => return Err(format!("invalid expiry '{other}' (expected 1h, 12h, 24h, or 72h)")),
+    }
+    .to_string();
+    let target = PathBuf::from(&path);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let canonical = library_preview_file(&root, &target)?;
+        let raw_path = canonical.to_string_lossy();
+        let clean_path = raw_path.strip_prefix(r"\\?\").unwrap_or(&raw_path);
+        let curl = std::env::var_os("SystemRoot")
+            .map(|r| PathBuf::from(r).join("System32").join("curl.exe"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("curl.exe"));
+        let mut cmd = std::process::Command::new(curl);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let file_arg = format!("fileToUpload=@{clean_path}");
+        let output = cmd
+            .args([
+                "-sS",
+                "--fail",
+                "--max-time",
+                "180",
+                "-F",
+                "reqtype=fileupload",
+                "-F",
+                &format!("time={expiry}"),
+                "-F",
+                &file_arg,
+                "https://litterbox.catbox.moe/resources/internals/api.php",
+            ])
+            .output()
+            .map_err(|e| format!("upload failed to start: {e}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "upload failed — check connection".to_string()
+            } else {
+                err
+            });
+        }
+        let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !url.starts_with("https://") {
+            return Err(format!("unexpected response: {url}"));
+        }
+        Ok(url)
+    })
+    .await
+    .map_err(|e| format!("upload task panicked: {e}"))?
 }
 
 // ---------------------------------------------------------------------------

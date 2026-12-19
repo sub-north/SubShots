@@ -46,6 +46,8 @@ pub struct Settings {
     pub capture_microphone: bool,
     pub output_dir: String,
     pub hotkey_save: String,
+    #[serde(default)]
+    pub hotkey_save_2: String,
     pub hotkey_toggle: String,
     pub open_trimmer_after_save: bool,
     pub minimize_to_tray: bool,
@@ -127,12 +129,13 @@ impl Default for Settings {
             buffer_seconds: 60,
             target_fps: 60,
             bitrate_kbps: 12_000,
-            codec: Codec::H264,
+            codec: Codec::Hevc,
             monitor_index: 0,
             capture_system_audio: true,
             capture_microphone: false,
             output_dir: default_output_dir().to_string_lossy().to_string(),
             hotkey_save: "Alt+C".into(),
+            hotkey_save_2: String::new(),
             hotkey_toggle: "Alt+Shift+C".into(),
             open_trimmer_after_save: true,
             minimize_to_tray: true,
@@ -272,10 +275,10 @@ impl Settings {
         #[cfg(windows)]
         {
             if let Ok(appdata) = std::env::var("APPDATA") {
-                return PathBuf::from(appdata).join("ClipFlow").join("settings.json");
+                return PathBuf::from(appdata).join("SubShots").join("settings.json");
             }
         }
-        std::env::temp_dir().join("ClipFlow").join("settings.json")
+        std::env::temp_dir().join("SubShots").join("settings.json")
     }
 
     pub fn load() -> Self {

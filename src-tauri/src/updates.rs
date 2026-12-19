@@ -59,7 +59,7 @@ fn publish(app: &AppHandle, progress: Option<Progress>, message: Option<String>,
     };
     if let Some(message) = &snapshot.message {
         if !crate::notifications::studio_focused(app) {
-            crate::notifications::show(app, "ClipFlow update", message.clone(), false);
+            crate::notifications::show(app, "Sub Shots update", message.clone(), false);
         }
     }
     let _ = app.emit(EVENT, snapshot);
@@ -88,7 +88,7 @@ pub async fn install_latest_update(app: AppHandle) {
             &app,
             None,
             Some(format!(
-                "ClipFlow v{} is up to date.",
+                "Sub Shots v{} is up to date.",
                 app.package_info().version
             )),
             false,

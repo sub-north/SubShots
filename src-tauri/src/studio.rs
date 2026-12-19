@@ -35,7 +35,7 @@ pub(crate) fn request_show(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if let Err(e) = show(&app) {
-            log::error!("Could not open ClipFlow Studio: {e}");
+            log::error!("Could not open Sub Shots Studio: {e}");
         }
     });
 }
