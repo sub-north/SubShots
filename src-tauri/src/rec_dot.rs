@@ -36,8 +36,8 @@ const CLASS: PCWSTR = w!("dev.subshots.app.RecDot");
 const TIMER_ID: usize = 1;
 const POLL_MS: u32 = 350;
 /// Logical window size in 96-DPI pixels (scaled by monitor DPI).
-const LOGICAL_SIZE: i32 = 16;
-const LOGICAL_MARGIN: i32 = 10;
+const LOGICAL_SIZE: i32 = 8;
+const LOGICAL_MARGIN: i32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DotVisual {
@@ -278,9 +278,7 @@ unsafe fn paint_dot(hwnd: HWND, size: i32, pos: (i32, i32), visual: DotVisual) {
     };
 
     let center = (size as f32) * 0.5;
-    let core_r = (size as f32) * 0.24;
-    let rim_r = core_r + 1.0;
-    let glow_r = (size as f32) * 0.48;
+    let radius = (size as f32) * 0.42;
 
     let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
     for y in 0..size {
@@ -289,24 +287,14 @@ unsafe fn paint_dot(hwnd: HWND, size: i32, pos: (i32, i32), visual: DotVisual) {
             let dy = (y as f32 + 0.5) - center;
             let d = (dx * dx + dy * dy).sqrt();
 
-            let (r, g, b, a): (f32, f32, f32, f32) = if d <= core_r {
-                (cr, cg, cb, 1.0)
-            } else if d <= rim_r {
-                // Crisp dark ring so the dot stays legible on bright white screens.
-                let t = (d - core_r).clamp(0.0, 1.0);
-                (cr * (1.0 - t), cg * (1.0 - t), cb * (1.0 - t), 0.92)
-            } else if d <= glow_r {
-                let t = 1.0 - ((d - rim_r) / (glow_r - rim_r)).clamp(0.0, 1.0);
-                (cr, cg, cb, t * t * 0.42)
-            } else {
-                (0.0, 0.0, 0.0, 0.0)
-            };
+            // Clean anti-aliased solid dot — no dark rim or glow.
+            let a = (radius + 0.5 - d).clamp(0.0, 1.0);
 
             // Premultiplied BGRA.
-            let pa = (a.clamp(0.0, 1.0) * 255.0).round() as u32;
-            let pr = ((r * a).clamp(0.0, 255.0)).round() as u32;
-            let pg = ((g * a).clamp(0.0, 255.0)).round() as u32;
-            let pb = ((b * a).clamp(0.0, 255.0)).round() as u32;
+            let pa = (a * 255.0).round() as u32;
+            let pr = ((cr * a).clamp(0.0, 255.0)).round() as u32;
+            let pg = ((cg * a).clamp(0.0, 255.0)).round() as u32;
+            let pb = ((cb * a).clamp(0.0, 255.0)).round() as u32;
             pixels[(y * size + x) as usize] = (pa << 24) | (pr << 16) | (pg << 8) | pb;
         }
     }
