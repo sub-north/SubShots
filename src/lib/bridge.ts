@@ -173,6 +173,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   organizeByGame: true,
   autosaveOnGameExit: false,
   hudEnabled: false,
+  recDotEnabled: true,
+  recDotCorner: "top-right",
   privacyPauseWhenUnfocused: false,
   gameVolume: 100,
   micVolume: 100,

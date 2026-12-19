@@ -949,6 +949,8 @@ pub struct SettingsPatch {
     pub organize_by_game: Option<bool>,
     pub autosave_on_game_exit: Option<bool>,
     pub hud_enabled: Option<bool>,
+    pub rec_dot_enabled: Option<bool>,
+    pub rec_dot_corner: Option<String>,
     pub privacy_pause_when_unfocused: Option<bool>,
     pub game_volume: Option<u32>,
     pub mic_volume: Option<u32>,
@@ -1088,6 +1090,18 @@ pub fn update_settings(
     if let Some(v) = patch.hud_enabled {
         s.hud_enabled = v;
     }
+    if let Some(v) = patch.rec_dot_enabled {
+        s.rec_dot_enabled = v;
+    }
+    if let Some(ref c) = patch.rec_dot_corner {
+        let valid = matches!(
+            c.as_str(),
+            "top-left" | "top-right" | "bottom-left" | "bottom-right"
+        );
+        if valid {
+            s.rec_dot_corner = c.clone();
+        }
+    }
     if let Some(v) = patch.privacy_pause_when_unfocused {
         s.privacy_pause_when_unfocused = v;
         // If privacy just turned on while no game is focused, gate the engine
@@ -1126,7 +1140,11 @@ pub fn update_settings(
         crate::studio::set_pinned(&app, pinned);
     }
     if let Some(visible) = patch.hud_enabled {
-        set_hud_visible(app, visible)?;
+        set_hud_visible(app.clone(), visible)?;
+    }
+    #[cfg(windows)]
+    if patch.rec_dot_enabled.is_some() || patch.rec_dot_corner.is_some() {
+        crate::rec_dot::sync(&app);
     }
     Ok(updated)
 }

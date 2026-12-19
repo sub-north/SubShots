@@ -176,6 +176,10 @@ export interface AppSettings {
   autosaveOnGameExit: boolean;
   /** Show the always-on-top recording indicator while armed. */
   hudEnabled: boolean;
+  /** Tiny click-through recording dot in the screen corner while armed. */
+  recDotEnabled: boolean;
+  /** Screen corner for the recording dot. */
+  recDotCorner: "top-left" | "top-right" | "bottom-left" | "bottom-right";
   /**
    * Privacy mode: when no game has the foreground focus the buffer stops
    * accumulating (and is cleared), so clips can never contain desktop content.

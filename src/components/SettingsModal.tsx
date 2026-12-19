@@ -711,8 +711,50 @@ export default function SettingsModal({
                 </Row>
 
                 <Row
+                  label="Recording dot"
+                  hint="Tiny click-through pixel in the corner while recording (hidden from clips)."
+                >
+                  <Toggle
+                    on={settings.recDotEnabled}
+                    onClick={() => onChange({ recDotEnabled: !settings.recDotEnabled })}
+                  />
+                </Row>
+
+                {settings.recDotEnabled && (
+                  <Row
+                    label="Dot corner"
+                    hint="Which corner of the primary display shows the dot."
+                  >
+                    <div className="flex gap-1.5">
+                      {(
+                        [
+                          { id: "top-left", label: "TL" },
+                          { id: "top-right", label: "TR" },
+                          { id: "bottom-left", label: "BL" },
+                          { id: "bottom-right", label: "BR" },
+                        ] as const
+                      ).map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => onChange({ recDotCorner: c.id })}
+                          className={cn(
+                            "border px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] transition",
+                            settings.recDotCorner === c.id
+                              ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                              : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                          )}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  </Row>
+                )}
+
+                <Row
                   label="Overlay HUD"
-                  hint="Small click-through ● REC indicator while armed."
+                  hint="Draggable bar with ARM / SAVE buttons."
                 >
                   <Toggle
                     on={settings.hudEnabled}

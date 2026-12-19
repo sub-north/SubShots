@@ -11,6 +11,8 @@ pub mod hotkeys;
 #[cfg(windows)]
 mod hud;
 #[cfg(windows)]
+mod rec_dot;
+#[cfg(windows)]
 mod instance;
 pub mod media;
 mod notifications;
@@ -239,6 +241,8 @@ pub fn run() {
                     log::error!("Could not restore recording HUD: {e}");
                 }
             }
+            #[cfg(windows)]
+            rec_dot::sync(&handle);
             // Window teardown releases the browser. With no gauges visible the
             // stats task sleeps until an explicit request recreates a window.
             let h = handle.clone();
