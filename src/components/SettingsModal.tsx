@@ -624,6 +624,57 @@ export default function SettingsModal({
                     })}
                   </div>
                 </div>
+
+                <div className="space-y-1 border-t border-white/[0.06] pt-4">
+                  <Row label="Pin window on top" hint="Keeps Sub Shots visible over games.">
+                    <Toggle
+                      on={settings.alwaysOnTop}
+                      onClick={() => onChange({ alwaysOnTop: !settings.alwaysOnTop })}
+                    />
+                  </Row>
+
+                  <Row
+                    label="Recording dot"
+                    hint="Tiny click-through pixel in the corner while recording (hidden from clips)."
+                  >
+                    <Toggle
+                      on={settings.recDotEnabled}
+                      onClick={() => onChange({ recDotEnabled: !settings.recDotEnabled })}
+                    />
+                  </Row>
+
+                  {settings.recDotEnabled && (
+                    <Row
+                      label="Dot corner"
+                      hint="Which corner of the primary display shows the dot."
+                    >
+                      <div className="flex gap-1.5">
+                        {(
+                          [
+                            { id: "top-left", label: "TL" },
+                            { id: "top-right", label: "TR" },
+                            { id: "bottom-left", label: "BL" },
+                            { id: "bottom-right", label: "BR" },
+                          ] as const
+                        ).map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => onChange({ recDotCorner: c.id })}
+                            className={cn(
+                              "border px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] transition",
+                              settings.recDotCorner === c.id
+                                ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                                : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                            )}
+                          >
+                            {c.label}
+                          </button>
+                        ))}
+                      </div>
+                    </Row>
+                  )}
+                </div>
               </div>
             )}
 
@@ -669,23 +720,6 @@ export default function SettingsModal({
                   />
                 </Row>
 
-                <Row label="Pin window on top" hint="Keeps Sub Shots visible over games.">
-                  <Toggle
-                    on={settings.alwaysOnTop}
-                    onClick={() => onChange({ alwaysOnTop: !settings.alwaysOnTop })}
-                  />
-                </Row>
-
-                <Row
-                  label="Organize clips by game"
-                  hint="Saves clips into <game>/ subfolders and tags them automatically."
-                >
-                  <Toggle
-                    on={settings.organizeByGame}
-                    onClick={() => onChange({ organizeByGame: !settings.organizeByGame })}
-                  />
-                </Row>
-
                 <Row
                   label="Auto-save when a game closes"
                   hint="Saves the last 30 s automatically when a focused game exits."
@@ -695,48 +729,6 @@ export default function SettingsModal({
                     onClick={() => onChange({ autosaveOnGameExit: !settings.autosaveOnGameExit })}
                   />
                 </Row>
-
-                <Row
-                  label="Recording dot"
-                  hint="Tiny click-through pixel in the corner while recording (hidden from clips)."
-                >
-                  <Toggle
-                    on={settings.recDotEnabled}
-                    onClick={() => onChange({ recDotEnabled: !settings.recDotEnabled })}
-                  />
-                </Row>
-
-                {settings.recDotEnabled && (
-                  <Row
-                    label="Dot corner"
-                    hint="Which corner of the primary display shows the dot."
-                  >
-                    <div className="flex gap-1.5">
-                      {(
-                        [
-                          { id: "top-left", label: "TL" },
-                          { id: "top-right", label: "TR" },
-                          { id: "bottom-left", label: "BL" },
-                          { id: "bottom-right", label: "BR" },
-                        ] as const
-                      ).map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() => onChange({ recDotCorner: c.id })}
-                          className={cn(
-                            "border px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] transition",
-                            settings.recDotCorner === c.id
-                              ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
-                              : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
-                          )}
-                        >
-                          {c.label}
-                        </button>
-                      ))}
-                    </div>
-                  </Row>
-                )}
 
                 <Row
                   label="Privacy mode"
@@ -770,6 +762,16 @@ export default function SettingsModal({
                       CHANGE
                     </button>
                   </div>
+                </Row>
+
+                <Row
+                  label="Organize clips by game"
+                  hint="Saves clips into <game>/ subfolders and tags them automatically."
+                >
+                  <Toggle
+                    on={settings.organizeByGame}
+                    onClick={() => onChange({ organizeByGame: !settings.organizeByGame })}
+                  />
                 </Row>
 
                 <Row

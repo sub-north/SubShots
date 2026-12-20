@@ -29,13 +29,13 @@ export function Toggle({ on, onClick }: { on: boolean; onClick: () => void }) {
       aria-pressed={on}
       className={cn(
         "relative h-6 w-11 rounded-full border transition",
-        on ? "border-cyan-300/60 bg-cyan-400/25" : "border-white/10 bg-white/5",
+        on ? "border-violet-400/60 bg-violet-500/25" : "border-white/10 bg-white/5",
       )}
     >
       <span
         className={cn(
           "absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full transition-all",
-          on ? "left-6 bg-cyan-200 shadow-[0_0_10px_#5eeaff]" : "left-1 bg-slate-500",
+          on ? "left-6 bg-violet-300 shadow-[0_0_10px_#a78bfa]" : "left-1 bg-slate-500",
         )}
       />
     </button>
