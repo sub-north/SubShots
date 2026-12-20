@@ -274,11 +274,16 @@ export default function MiniView({
               : "cursor-not-allowed opacity-45",
           )}
         >
-          <span className="flex items-center gap-2 text-[13px] font-bold tracking-[0.14em] text-white">
-            <svg viewBox="0 0 24 24" className="h-4 w-4 text-violet-300" fill="currentColor">
-              <circle cx="12" cy="12" r="5" />
-            </svg>
-            {formatStop(replaySlice).toUpperCase()}
+          <span className="flex items-center gap-2 text-[12px] font-semibold tracking-[0.14em] text-white">
+            <span
+              className={cn(
+                "h-2 w-2 rounded-full",
+                armed
+                  ? "animate-[pulse_2.4s_ease-in-out_infinite] bg-violet-400 shadow-[0_0_8px_#a78bfa]"
+                  : "bg-slate-600",
+              )}
+            />
+            SAVE LAST {formatStop(replaySlice).toUpperCase()}
           </span>
           <kbd className="border border-white/15 bg-black/40 px-1.5 py-0.5 text-[9px] tracking-[0.1em] text-slate-200">
             {settings.hotkeySave}

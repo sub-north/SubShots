@@ -1546,11 +1546,16 @@ export default function App() {
                 )}
               >
                 <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 font-mono text-[13px] font-semibold tracking-[0.18em] text-white">
-                    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-violet-300" fill="currentColor">
-                      <circle cx="12" cy="12" r="5" />
-                    </svg>
-                    SAVE {formatStop(replaySlice).toUpperCase()}
+                  <span className="flex items-center gap-2 font-mono text-[13px] font-semibold tracking-[0.16em] text-white">
+                    <span
+                      className={cn(
+                        "h-2 w-2 rounded-full",
+                        armed
+                          ? "animate-[pulse_2.4s_ease-in-out_infinite] bg-violet-400 shadow-[0_0_8px_#a78bfa]"
+                          : "bg-slate-600",
+                      )}
+                    />
+                    SAVE LAST {formatStop(replaySlice).toUpperCase()}
                   </span>
                   <kbd className="rounded border border-white/20 bg-black/50 px-2 py-0.5 font-mono text-[10px] tracking-[0.14em] text-slate-200">
                     {settings.hotkeySave}
