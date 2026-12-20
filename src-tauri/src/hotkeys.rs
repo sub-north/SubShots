@@ -8,12 +8,62 @@
 //! and silently unregister it mid-game.
 
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::commands::{AppState, EVT_ERROR, EVT_HOTKEY};
+
+const DEDUP_MS: u64 = 350;
+static LAST_SAVE_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_TOGGLE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn should_fire(slot: &AtomicU64) -> bool {
+    let now = now_ms();
+    let prev = slot.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < DEDUP_MS {
+        return false;
+    }
+    slot.compare_exchange(prev, now, Ordering::SeqCst, Ordering::Relaxed)
+        .is_ok()
+}
+
+fn log_event(source: &str, action: &str, accel: &str) {
+    let line = format!("[{}] [{source}] {action}: {accel}\n", now_ms());
+    log::info!("[clipflow] [{source}] {action}: {accel}");
+    tauri::async_runtime::spawn(async move {
+        let Some(appdata) = std::env::var_os("APPDATA") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(appdata).join("SubShots");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("hotkeys.log");
+        // Keep the diagnostic log bounded under 64 KB.
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 64 * 1024 {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    });
+}
 
 pub fn parse(accelerator: &str) -> Result<Shortcut, String> {
     Shortcut::from_str(accelerator)
@@ -124,11 +174,17 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, state: ShortcutState) {
         } else {
             &settings.hotkey_save_2
         };
-        log::info!("[clipflow] save hotkey pressed: {fired} (raw={shortcut:?})");
+        if !should_fire(&LAST_SAVE_MS) {
+            return;
+        }
+        log_event("RegisterHotKey", "save", fired);
         let _ = app.emit(EVT_HOTKEY, fired.clone());
         trigger_save(app.clone());
     } else if toggle_matches {
-        log::info!("[clipflow] arm/disarm hotkey pressed: {} (raw={shortcut:?})", settings.hotkey_toggle);
+        if !should_fire(&LAST_TOGGLE_MS) {
+            return;
+        }
+        log_event("RegisterHotKey", "toggle", &settings.hotkey_toggle);
         let _ = app.emit(EVT_HOTKEY, settings.hotkey_toggle.clone());
         trigger_toggle(app.clone());
     } else {
@@ -267,4 +323,239 @@ pub fn trigger_toggle(app: AppHandle) {
             }
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Low-level keyboard hook fallback (`WH_KEYBOARD_LL`)
+// ---------------------------------------------------------------------------
+// Games using Raw Input or fullscreen borders can swallow `WM_HOTKEY` from
+// `RegisterHotKey`. This hook runs alongside `RegisterHotKey`, returns in
+// microseconds without swallowing any key, and deduplicates via a 350 ms
+// per-action cooldown so only one clip ever saves.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyCombo {
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    win: bool,
+    vk: u32,
+}
+
+fn parse_combo(accelerator: &str) -> Option<KeyCombo> {
+    let trimmed = accelerator.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut alt = false;
+    let mut win = false;
+    let mut key_tok: Option<String> = None;
+    for part in trimmed.split('+') {
+        let p = part.trim();
+        match p.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "shift" => shift = true,
+            "alt" | "option" => alt = true,
+            "super" | "win" | "meta" | "cmd" | "command" => win = true,
+            other => key_tok = Some(other.to_string()),
+        }
+    }
+    let k = key_tok?;
+    let vk = if k.len() == 1 {
+        let b = k.as_bytes()[0];
+        if b.is_ascii_alphabetic() {
+            b.to_ascii_uppercase() as u32
+        } else if b.is_ascii_digit() {
+            b as u32
+        } else {
+            return None;
+        }
+    } else if k == "space" {
+        0x20
+    } else if let Some(rest) = k.strip_prefix('f') {
+        let n: u32 = rest.parse().ok()?;
+        if (1..=24).contains(&n) {
+            0x70 + (n - 1)
+        } else {
+            return None;
+        }
+    } else if let Some(rest) = k.strip_prefix("digit") {
+        let d: u32 = rest.parse().ok()?;
+        if d <= 9 { 0x30 + d } else { return None }
+    } else if let Some(rest) = k.strip_prefix("numpad") {
+        let d: u32 = rest.parse().ok()?;
+        if d <= 9 { 0x60 + d } else { return None }
+    } else {
+        return None;
+    };
+    if !(ctrl || shift || alt || win) {
+        return None;
+    }
+    Some(KeyCombo { ctrl, shift, alt, win, vk })
+}
+
+#[derive(Default)]
+struct HookBindings {
+    save: Option<(KeyCombo, String)>,
+    save2: Option<(KeyCombo, String)>,
+    toggle: Option<(KeyCombo, String)>,
+}
+
+static HOOK_BINDINGS: std::sync::OnceLock<parking_lot::Mutex<HookBindings>> =
+    std::sync::OnceLock::new();
+
+fn hook_bindings() -> &'static parking_lot::Mutex<HookBindings> {
+    HOOK_BINDINGS.get_or_init(|| parking_lot::Mutex::new(HookBindings::default()))
+}
+
+pub fn sync_hook_bindings(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let s = state.settings.read();
+    let mut b = hook_bindings().lock();
+    b.save = parse_combo(&s.hotkey_save).map(|c| (c, s.hotkey_save.clone()));
+    b.save2 = parse_combo(&s.hotkey_save_2).map(|c| (c, s.hotkey_save_2.clone()));
+    b.toggle = parse_combo(&s.hotkey_toggle).map(|c| (c, s.hotkey_toggle.clone()));
+}
+
+#[cfg(windows)]
+mod ll_hook {
+    use super::*;
+    use std::sync::mpsc;
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
+        UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    };
+
+    enum HookAction {
+        Save,
+        Toggle,
+    }
+
+    static HOOK_TX: std::sync::OnceLock<mpsc::SyncSender<HookAction>> = std::sync::OnceLock::new();
+
+    #[inline]
+    unsafe fn down(vk: i32) -> bool {
+        (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
+    }
+
+    unsafe extern "system" fn ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+            let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let vk = kb.vkCode;
+            if let Some(guard) = hook_bindings().try_lock() {
+                let matches = |combo: KeyCombo| -> bool {
+                    combo.vk == vk
+                        && combo.ctrl == down(VK_CONTROL.0 as i32)
+                        && combo.shift == down(VK_SHIFT.0 as i32)
+                        && combo.alt == down(VK_MENU.0 as i32)
+                        && combo.win == (down(VK_LWIN.0 as i32) || down(VK_RWIN.0 as i32))
+                };
+                if guard.save.as_ref().is_some_and(|(c, _)| matches(*c))
+                    || guard.save2.as_ref().is_some_and(|(c, _)| matches(*c))
+                {
+                    if let Some(tx) = HOOK_TX.get() {
+                        let _ = tx.try_send(HookAction::Save);
+                    }
+                } else if guard.toggle.as_ref().is_some_and(|(c, _)| matches(*c)) {
+                    if let Some(tx) = HOOK_TX.get() {
+                        let _ = tx.try_send(HookAction::Toggle);
+                    }
+                }
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    pub fn start(app: &AppHandle) {
+        if HOOK_TX.get().is_some() {
+            return;
+        }
+        sync_hook_bindings(app);
+        let (tx, rx) = mpsc::sync_channel::<HookAction>(16);
+        let _ = HOOK_TX.set(tx);
+
+        // Dispatcher thread: handles dedup, logging, UI toast & save off the hook thread.
+        let handle = app.clone();
+        let _ = std::thread::Builder::new()
+            .name("subshots-hotkey-dispatch".into())
+            .spawn(move || {
+                while let Ok(action) = rx.recv() {
+                    let Some(state) = handle.try_state::<AppState>() else {
+                        continue;
+                    };
+                    let settings = state.settings.read().clone();
+                    match action {
+                        HookAction::Save => {
+                            if !should_fire(&LAST_SAVE_MS) {
+                                continue;
+                            }
+                            log_event("WH_KEYBOARD_LL", "save", &settings.hotkey_save);
+                            let _ = handle.emit(EVT_HOTKEY, settings.hotkey_save.clone());
+                            trigger_save(handle.clone());
+                        }
+                        HookAction::Toggle => {
+                            if !should_fire(&LAST_TOGGLE_MS) {
+                                continue;
+                            }
+                            log_event("WH_KEYBOARD_LL", "toggle", &settings.hotkey_toggle);
+                            let _ = handle.emit(EVT_HOTKEY, settings.hotkey_toggle.clone());
+                            trigger_toggle(handle.clone());
+                        }
+                    }
+                }
+            });
+
+        // Dedicated message-pump thread for `WH_KEYBOARD_LL`.
+        let _ = std::thread::Builder::new()
+            .name("subshots-ll-hook".into())
+            .spawn(move || unsafe {
+                let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_proc), None, 0) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        log::warn!("[clipflow] WH_KEYBOARD_LL install failed: {e}");
+                        return;
+                    }
+                };
+                log::info!("[clipflow] WH_KEYBOARD_LL fallback hook active");
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let _ = UnhookWindowsHookEx(hook);
+            });
+    }
+}
+
+pub fn start_hook_listener(app: &AppHandle) {
+    #[cfg(windows)]
+    ll_hook::start(app);
+    #[cfg(not(windows))]
+    let _ = app;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ctrl_shift_8_combo() {
+        let c = parse_combo("Ctrl+Shift+8").expect("should parse Ctrl+Shift+8");
+        assert!(c.ctrl && c.shift && !c.alt && !c.win);
+        assert_eq!(c.vk, b'8' as u32);
+    }
+
+    #[test]
+    fn rejects_bare_key_combo() {
+        assert!(parse_combo("8").is_none());
+        assert!(parse_combo("").is_none());
+    }
 }

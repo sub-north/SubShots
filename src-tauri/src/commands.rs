@@ -1009,6 +1009,9 @@ pub fn update_settings(
         crate::hotkeys::rebind(&app, &s.hotkey_toggle, &v)?;
         s.hotkey_toggle = v;
     }
+    drop(s);
+    crate::hotkeys::sync_hook_bindings(&app);
+    let mut s = state.settings.write();
 
     if patch.buffer_seconds.is_some() || patch.target_fps.is_some()
         || patch.bitrate_kbps.is_some() || patch.codec.is_some() {

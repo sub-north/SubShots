@@ -169,6 +169,7 @@ pub fn run() {
                     let _ = h.emit(commands::EVT_ERROR, msg);
                 });
             }
+            hotkeys::start_hook_listener(&handle);
 
             // Pinned window: honour the saved always-on-top preference.
             if let Some(w) = handle.get_webview_window("main") {
