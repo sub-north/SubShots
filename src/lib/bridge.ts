@@ -134,7 +134,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hotkeySave: "Alt+C",
   hotkeySave2: "",
   hotkeyToggle: "Alt+Shift+C",
-  openTrimmerAfterSave: true,
+  openTrimmerAfterSave: false,
   minimizeToTray: true,
   autostartBuffer: true,
   playSaveSound: true,

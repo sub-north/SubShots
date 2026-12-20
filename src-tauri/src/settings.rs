@@ -143,7 +143,7 @@ impl Default for Settings {
             hotkey_save: "Alt+C".into(),
             hotkey_save_2: String::new(),
             hotkey_toggle: "Alt+Shift+C".into(),
-            open_trimmer_after_save: true,
+            open_trimmer_after_save: false,
             minimize_to_tray: true,
             autostart_buffer: true,
             play_save_sound: true,

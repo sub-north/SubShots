@@ -662,20 +662,6 @@ export default function SettingsModal({
                   </div>
                 </Row>
 
-                <Row label="Open trimmer after save" hint="Quick-trim modal pops up after saving.">
-                  <Toggle
-                    on={settings.openTrimmerAfterSave}
-                    onClick={() => onChange({ openTrimmerAfterSave: !settings.openTrimmerAfterSave })}
-                  />
-                </Row>
-
-                <Row label="Close to tray" hint="The buffer keeps rolling while hidden.">
-                  <Toggle
-                    on={settings.minimizeToTray}
-                    onClick={() => onChange({ minimizeToTray: !settings.minimizeToTray })}
-                  />
-                </Row>
-
                 <Row label="Arm buffer at launch">
                   <Toggle
                     on={settings.autostartBuffer}
