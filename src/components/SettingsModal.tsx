@@ -626,13 +626,6 @@ export default function SettingsModal({
                 </div>
 
                 <div className="space-y-1 border-t border-white/[0.06] pt-4">
-                  <Row label="Pin window on top" hint="Keeps Sub Shots visible over games.">
-                    <Toggle
-                      on={settings.alwaysOnTop}
-                      onClick={() => onChange({ alwaysOnTop: !settings.alwaysOnTop })}
-                    />
-                  </Row>
-
                   <Row
                     label="Recording dot"
                     hint="Tiny click-through pixel in the corner while recording (hidden from clips)."
