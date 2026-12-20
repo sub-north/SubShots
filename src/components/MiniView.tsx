@@ -239,13 +239,13 @@ export default function MiniView({
           type="button"
           onClick={onOpenHotkeys}
           title={`Hotkey: ${settings.hotkeySave} (click to edit)`}
-          className="flex h-8 items-center justify-center gap-1 border border-white/10 bg-white/[0.03] px-1 font-mono text-[8.5px] text-slate-300 transition hover:border-violet-400/50 hover:text-white"
+          className="flex h-8 items-center justify-center gap-1 border border-white/10 bg-white/[0.03] px-1 font-mono text-[9px] text-slate-300 transition hover:border-violet-400/50 hover:text-white"
         >
-          <svg viewBox="0 0 24 24" className="h-3 w-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8">
             <rect x="2" y="6" width="20" height="12" rx="2" />
             <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" />
           </svg>
-          <span className="truncate">{settings.hotkeySave}</span>
+          <span>KEYS</span>
         </button>
 
         <button
@@ -292,6 +292,19 @@ export default function MiniView({
               className="pointer-events-none absolute left-0 h-[2px] bg-gradient-to-r from-violet-500 to-fuchsia-400 transition-[width] duration-150 ease-out"
               style={{ width: `${(stopIdx / (REPLAY_STOPS.length - 1)) * 100}%` }}
             />
+            <div className="pointer-events-none absolute inset-x-0 flex justify-between">
+              {REPLAY_STOPS.map((s) => (
+                <span
+                  key={s}
+                  className={cn(
+                    "h-2 w-2 border transition",
+                    s === replaySlice
+                      ? "scale-125 border-violet-200 bg-violet-400 shadow-[0_0_8px_rgba(167,139,250,0.9)]"
+                      : "border-white/20 bg-[#17191F]",
+                  )}
+                />
+              ))}
+            </div>
             <input
               type="range"
               min={0}
@@ -299,14 +312,26 @@ export default function MiniView({
               step={1}
               value={stopIdx}
               onChange={(e) => onReplaySlice(REPLAY_STOPS[Number(e.target.value)])}
-              className="cf-range relative z-10 w-full"
+              aria-label="Replay duration"
+              className="no-drag relative z-10 h-5 w-full cursor-pointer opacity-0"
             />
           </div>
-          <div className="mt-1 flex justify-between font-mono text-[8px] text-slate-500">
-            <span>15s</span>
-            <span>1m</span>
-            <span>3m</span>
-            <span>10m</span>
+          <div className="mt-1 flex justify-between font-mono text-[8px] tracking-[0.04em]">
+            {REPLAY_STOPS.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => onReplaySlice(s)}
+                className={cn(
+                  "transition",
+                  replaySlice === s
+                    ? "font-semibold text-violet-200"
+                    : "text-slate-500 hover:text-slate-300",
+                )}
+              >
+                {formatStop(s)}
+              </button>
+            ))}
           </div>
         </div>
       </div>
