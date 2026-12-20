@@ -1469,9 +1469,10 @@ export default function App() {
         className={cn(
           "relative z-20 shrink-0",
           !miniMode && "border-b border-white/[0.08]",
-          backdropMode === "none" ? "bg-[#17191F]" : "bg-[#17191F]/80 backdrop-blur-md",
+          backdropMode === "none" ? "bg-[#17191F]" : "bg-[#17191F]/80",
         )}
       >
+        {/* Mica already provides native GPU blur; avoid CSS backdrop-blur over it. */}
         <TitleBar
           armed={armed}
           native={native}
@@ -1551,7 +1552,7 @@ export default function App() {
                       className={cn(
                         "h-2 w-2 rounded-full",
                         armed
-                          ? "animate-[pulse_2.4s_ease-in-out_infinite] bg-violet-400 shadow-[0_0_8px_#a78bfa]"
+                          ? "animate-[pulse_2.4s_ease-in-out_infinite] will-change-[opacity] bg-violet-400 shadow-[0_0_8px_#a78bfa]"
                           : "bg-slate-600",
                       )}
                     />
