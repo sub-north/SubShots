@@ -203,9 +203,9 @@ export default function TitleBar({
           </button>
         )}
         <button
-          onClick={() => void clipflow.minimize()}
+          onClick={() => void clipflow.hideToTray()}
           className="grid h-7 w-7 place-items-center text-slate-400 transition hover:bg-white/5 hover:text-slate-100"
-          title="Minimize"
+          title="Minimize to tray"
         >
           —
         </button>
