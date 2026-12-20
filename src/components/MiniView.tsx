@@ -279,7 +279,7 @@ export default function MiniView({
               className={cn(
                 "h-2 w-2 rounded-full",
                 armed
-                  ? "animate-[pulse_2.4s_ease-in-out_infinite] will-change-[opacity] bg-violet-400 shadow-[0_0_8px_#a78bfa]"
+                  ? "animate-pulse-rec bg-violet-400 shadow-[0_0_8px_#a78bfa]"
                   : "bg-slate-600",
               )}
             />
