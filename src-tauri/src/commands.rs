@@ -950,6 +950,7 @@ pub struct SettingsPatch {
     pub autosave_on_game_exit: Option<bool>,
     pub rec_dot_enabled: Option<bool>,
     pub rec_dot_corner: Option<String>,
+    pub rec_dot_color: Option<String>,
     pub privacy_pause_when_unfocused: Option<bool>,
     pub game_volume: Option<u32>,
     pub mic_volume: Option<u32>,
@@ -1101,6 +1102,13 @@ pub fn update_settings(
             s.rec_dot_corner = c.clone();
         }
     }
+    if let Some(ref color) = patch.rec_dot_color {
+        let trimmed = color.trim();
+        let hex = trimmed.trim_start_matches('#');
+        if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            s.rec_dot_color = format!("#{hex}");
+        }
+    }
     if let Some(v) = patch.privacy_pause_when_unfocused {
         s.privacy_pause_when_unfocused = v;
         // If privacy just turned on while no game is focused, gate the engine
@@ -1139,7 +1147,10 @@ pub fn update_settings(
         crate::studio::set_pinned(&app, pinned);
     }
     #[cfg(windows)]
-    if patch.rec_dot_enabled.is_some() || patch.rec_dot_corner.is_some() {
+    if patch.rec_dot_enabled.is_some()
+        || patch.rec_dot_corner.is_some()
+        || patch.rec_dot_color.is_some()
+    {
         crate::rec_dot::sync(&app);
     }
     Ok(updated)

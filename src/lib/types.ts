@@ -174,10 +174,12 @@ export interface AppSettings {
   organizeByGame: boolean;
   /** When the foreground game leaves focus, save its last 30 s automatically. */
   autosaveOnGameExit: boolean;
-  /** Tiny click-through recording dot in the screen corner while armed. */
+  /** Tiny click-through recording square in the screen corner while armed. */
   recDotEnabled: boolean;
-  /** Screen corner for the recording dot. */
+  /** Screen corner for the recording square. */
   recDotCorner: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  /** Hex color for the recording corner square (e.g. "#a78bfa"). */
+  recDotColor: string;
   /**
    * Privacy mode: when no game has the foreground focus the buffer stops
    * accumulating (and is cleared), so clips can never contain desktop content.

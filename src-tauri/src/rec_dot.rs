@@ -1,12 +1,11 @@
-//! Tiny click-through recording indicator dot in the screen corner.
+//! Tiny click-through recording indicator square in the screen corner.
 //!
 //! Uses a native Win32 layered window (`UpdateLayeredWindow` with a 32-bit
-//! premultiplied ARGB DIB) so it has crisp anti-aliased edges, zero WebView
-//! overhead, never steals focus, lets every mouse click pass through, and is
-//! excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`) so it never shows
-//! up in recorded clips.
+//! premultiplied ARGB DIB) so it has crisp edges, zero WebView overhead, never
+//! steals focus, lets every mouse click pass through, and is excluded from
+//! screen capture (`WDA_EXCLUDEFROMCAPTURE`) so it never shows up in clips.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::rc::Rc;
 
@@ -34,10 +33,10 @@ use crate::media::EngineState;
 
 const CLASS: PCWSTR = w!("dev.subshots.app.RecDot");
 const TIMER_ID: usize = 1;
-const POLL_MS: u32 = 350;
+const POLL_MS: u32 = 80;
 /// Logical window size in 96-DPI pixels (scaled by monitor DPI).
 const LOGICAL_SIZE: i32 = 8;
-const LOGICAL_MARGIN: i32 = 3;
+const LOGICAL_MARGIN: i32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DotVisual {
@@ -50,8 +49,10 @@ struct RecDot {
     app: AppHandle,
     window: HWND,
     last_visual: RefCell<DotVisual>,
+    last_color: RefCell<(u8, u8, u8)>,
     last_pos: RefCell<(i32, i32)>,
     last_size: RefCell<i32>,
+    phase: Cell<f32>,
 }
 
 thread_local! {
@@ -62,8 +63,23 @@ fn current() -> Option<Rc<RecDot>> {
     DOT.with(|slot| slot.borrow().clone())
 }
 
-/// Ensures the recording dot window exists when enabled, destroys it when
-/// disabled, and immediately updates its corner/visibility on the main thread.
+fn parse_hex_color(hex: &str) -> (u8, u8, u8) {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&s[0..2], 16),
+            u8::from_str_radix(&s[2..4], 16),
+            u8::from_str_radix(&s[4..6], 16),
+        ) {
+            return (r, g, b);
+        }
+    }
+    // Default Sub Shots violet (#A78BFA).
+    (167, 139, 250)
+}
+
+/// Ensures the recording indicator window exists when enabled, destroys it when
+/// disabled, and immediately updates its corner/color/visibility on the main thread.
 pub fn sync(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -74,7 +90,7 @@ pub fn sync(app: &AppHandle) {
         match (enabled, current()) {
             (true, None) => {
                 if let Err(e) = create(&handle) {
-                    log::warn!("Could not create recording dot: {e}");
+                    log::warn!("Could not create recording indicator: {e}");
                 }
             }
             (true, Some(dot)) => unsafe {
@@ -125,8 +141,10 @@ fn create(app: &AppHandle) -> windows::core::Result<()> {
                 app: app.clone(),
                 window,
                 last_visual: RefCell::new(DotVisual::Hidden),
+                last_color: RefCell::new((167, 139, 250)),
                 last_pos: RefCell::new((i32::MIN, i32::MIN)),
                 last_size: RefCell::new(0),
+                phase: Cell::new(0.0),
             });
             DOT.with(|slot| slot.replace(Some(dot.clone())));
             windows::Win32::UI::WindowsAndMessaging::SetTimer(window, TIMER_ID, POLL_MS, None);
@@ -180,9 +198,9 @@ unsafe fn refresh(dot: &RecDot) {
     let Some(state) = dot.app.try_state::<AppState>() else {
         return;
     };
-    let (enabled, corner) = {
+    let (enabled, corner, color_hex) = {
         let s = state.settings.read();
-        (s.rec_dot_enabled, s.rec_dot_corner.clone())
+        (s.rec_dot_enabled, s.rec_dot_corner.clone(), s.rec_dot_color.clone())
     };
     let stats = state.engine.stats();
     let visual = if !enabled || stats.privacy_active {
@@ -203,32 +221,28 @@ unsafe fn refresh(dot: &RecDot) {
         return;
     }
 
+    // Advance slow breathing pulse (~2.4s full cycle).
+    let next_phase = (dot.phase.get() + (std::f32::consts::TAU * (POLL_MS as f32 / 2400.0)))
+        % std::f32::consts::TAU;
+    dot.phase.set(next_phase);
+    let pulse = if visual == DotVisual::Flushing {
+        1.0
+    } else {
+        0.55 + 0.45 * (0.5 + 0.5 * next_phase.sin())
+    };
+
+    let rgb = parse_hex_color(&color_hex);
     let dpi = GetDpiForWindow(dot.window);
-    let size = scaled(LOGICAL_SIZE, dpi).max(8);
+    let size = scaled(LOGICAL_SIZE, dpi).max(6);
     let margin = scaled(LOGICAL_MARGIN, dpi);
     let rect = primary_work_area();
     let pos = compute_origin(rect, size, margin, &corner);
 
-    let needs_paint = *dot.last_visual.borrow() != visual || *dot.last_size.borrow() != size;
-    let needs_move = *dot.last_pos.borrow() != pos;
-
-    if needs_paint {
-        paint_dot(dot.window, size, pos, visual);
-        dot.last_visual.replace(visual);
-        dot.last_size.replace(size);
-        dot.last_pos.replace(pos);
-    } else if needs_move {
-        let _ = SetWindowPos(
-            dot.window,
-            HWND_TOPMOST,
-            pos.0,
-            pos.1,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-        dot.last_pos.replace(pos);
-    }
+    paint_square(dot.window, size, pos, rgb, pulse);
+    dot.last_visual.replace(visual);
+    dot.last_color.replace(rgb);
+    dot.last_size.replace(size);
+    dot.last_pos.replace(pos);
 
     let _ = ShowWindow(dot.window, SW_SHOWNOACTIVATE);
     let _ = SetWindowPos(
@@ -242,7 +256,7 @@ unsafe fn refresh(dot: &RecDot) {
     );
 }
 
-unsafe fn paint_dot(hwnd: HWND, size: i32, pos: (i32, i32), visual: DotVisual) {
+unsafe fn paint_square(hwnd: HWND, size: i32, pos: (i32, i32), rgb: (u8, u8, u8), alpha: f32) {
     let screen_dc = GetDC(None);
     let mem_dc = CreateCompatibleDC(screen_dc);
     let bmi = BITMAPINFO {
@@ -271,33 +285,16 @@ unsafe fn paint_dot(hwnd: HWND, size: i32, pos: (i32, i32), visual: DotVisual) {
         return;
     }
 
-    // Solid red for buffering, violet when saving/flushing.
-    let (cr, cg, cb): (f32, f32, f32) = match visual {
-        DotVisual::Flushing => (168.0, 85.0, 247.0),
-        _ => (255.0, 59.0, 78.0),
-    };
-
-    let center = (size as f32) * 0.5;
-    let radius = (size as f32) * 0.42;
+    // Crisp solid square with slow breathing alpha.
+    let a = alpha.clamp(0.0, 1.0);
+    let pa = (a * 255.0).round() as u32;
+    let pr = ((rgb.0 as f32 * a).clamp(0.0, 255.0)).round() as u32;
+    let pg = ((rgb.1 as f32 * a).clamp(0.0, 255.0)).round() as u32;
+    let pb = ((rgb.2 as f32 * a).clamp(0.0, 255.0)).round() as u32;
+    let px = (pa << 24) | (pr << 16) | (pg << 8) | pb;
 
     let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let dx = (x as f32 + 0.5) - center;
-            let dy = (y as f32 + 0.5) - center;
-            let d = (dx * dx + dy * dy).sqrt();
-
-            // Clean anti-aliased solid dot — no dark rim or glow.
-            let a = (radius + 0.5 - d).clamp(0.0, 1.0);
-
-            // Premultiplied BGRA.
-            let pa = (a * 255.0).round() as u32;
-            let pr = ((cr * a).clamp(0.0, 255.0)).round() as u32;
-            let pg = ((cg * a).clamp(0.0, 255.0)).round() as u32;
-            let pb = ((cb * a).clamp(0.0, 255.0)).round() as u32;
-            pixels[(y * size + x) as usize] = (pa << 24) | (pr << 16) | (pg << 8) | pb;
-        }
-    }
+    pixels.fill(px);
 
     let old_obj = SelectObject(mem_dc, dib);
     let blend = BLENDFUNCTION {

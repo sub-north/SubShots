@@ -627,8 +627,8 @@ export default function SettingsModal({
 
                 <div className="space-y-1 border-t border-white/[0.06] pt-4">
                   <Row
-                    label="Recording dot"
-                    hint="Tiny click-through pixel in the corner while recording (hidden from clips)."
+                    label="Recording square"
+                    hint="Tiny pulsing click-through square in the corner while recording (hidden from clips)."
                   >
                     <Toggle
                       on={settings.recDotEnabled}
@@ -637,35 +637,70 @@ export default function SettingsModal({
                   </Row>
 
                   {settings.recDotEnabled && (
-                    <Row
-                      label="Dot corner"
-                      hint="Which corner of the primary display shows the dot."
-                    >
-                      <div className="flex gap-1.5">
-                        {(
-                          [
-                            { id: "top-left", label: "TL" },
-                            { id: "top-right", label: "TR" },
-                            { id: "bottom-left", label: "BL" },
-                            { id: "bottom-right", label: "BR" },
-                          ] as const
-                        ).map((c) => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => onChange({ recDotCorner: c.id })}
-                            className={cn(
-                              "border px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] transition",
-                              settings.recDotCorner === c.id
-                                ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
-                                : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
-                            )}
-                          >
-                            {c.label}
-                          </button>
-                        ))}
-                      </div>
-                    </Row>
+                    <>
+                      <Row
+                        label="Square corner"
+                        hint="Which corner of the primary display shows the square."
+                      >
+                        <div className="flex gap-1.5">
+                          {(
+                            [
+                              { id: "top-left", label: "TL" },
+                              { id: "top-right", label: "TR" },
+                              { id: "bottom-left", label: "BL" },
+                              { id: "bottom-right", label: "BR" },
+                            ] as const
+                          ).map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => onChange({ recDotCorner: c.id })}
+                              className={cn(
+                                "border px-2.5 py-1 font-mono text-[10px] tracking-[0.12em] transition",
+                                settings.recDotCorner === c.id
+                                  ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                                  : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                              )}
+                            >
+                              {c.label}
+                            </button>
+                          ))}
+                        </div>
+                      </Row>
+
+                      <Row
+                        label="Square color"
+                        hint="Pick a preset or choose any custom color."
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {["#a78bfa", "#e879f9", "#a3e635", "#ff3b4e", "#22d3ee", "#ffffff"].map((hex) => {
+                            const active = (settings.recDotColor || "#a78bfa").toLowerCase() === hex;
+                            return (
+                              <button
+                                key={hex}
+                                type="button"
+                                title={hex}
+                                onClick={() => onChange({ recDotColor: hex })}
+                                style={{ backgroundColor: hex }}
+                                className={cn(
+                                  "h-5 w-5 border transition",
+                                  active
+                                    ? "scale-110 border-white shadow-[0_0_8px_rgba(255,255,255,0.45)]"
+                                    : "border-white/20 opacity-80 hover:opacity-100",
+                                )}
+                              />
+                            );
+                          })}
+                          <input
+                            type="color"
+                            value={settings.recDotColor || "#a78bfa"}
+                            onChange={(e) => onChange({ recDotColor: e.target.value })}
+                            title="Custom color"
+                            className="h-5 w-7 cursor-pointer border border-white/20 bg-transparent p-0"
+                          />
+                        </div>
+                      </Row>
+                    </>
                   )}
                 </div>
               </div>

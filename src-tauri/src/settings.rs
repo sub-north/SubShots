@@ -83,9 +83,12 @@ pub struct Settings {
     /// Tiny click-through recording pixel/dot in the screen corner while armed.
     #[serde(default = "default_true")]
     pub rec_dot_enabled: bool,
-    /// Corner for the recording dot: "top-left" | "top-right" | "bottom-left" | "bottom-right".
+    /// Corner for the recording indicator: "top-left" | "top-right" | "bottom-left" | "bottom-right".
     #[serde(default = "default_top_right")]
     pub rec_dot_corner: String,
+    /// Hex color for the recording corner square (e.g. "#a78bfa").
+    #[serde(default = "default_rec_dot_color")]
+    pub rec_dot_color: String,
     /// Privacy mode: when no game has the foreground focus, the buffer stops
     /// accumulating (and is cleared), so clips can never contain desktop
     /// content — only gameplay.
@@ -129,6 +132,10 @@ fn default_top_right() -> String {
     "top-right".into()
 }
 
+fn default_rec_dot_color() -> String {
+    "#a78bfa".into()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -158,6 +165,7 @@ impl Default for Settings {
             autosave_on_game_exit: false,
             rec_dot_enabled: true,
             rec_dot_corner: "top-right".into(),
+            rec_dot_color: "#a78bfa".into(),
             privacy_pause_when_unfocused: false,
             game_volume: 100,
             mic_volume: 100,

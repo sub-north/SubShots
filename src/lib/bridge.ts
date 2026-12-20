@@ -174,6 +174,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autosaveOnGameExit: false,
   recDotEnabled: true,
   recDotCorner: "top-right",
+  recDotColor: "#a78bfa",
   privacyPauseWhenUnfocused: false,
   gameVolume: 100,
   micVolume: 100,
