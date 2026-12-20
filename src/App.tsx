@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import BufferStatusCard from "./components/BufferStatusCard";
 import ClipTrimmerModal from "./components/ClipTrimmerModal";
 import GalleryGrid from "./components/GalleryGrid";
+import MiniView from "./components/MiniView";
 import ProfilesPanel from "./components/ProfilesPanel";
 import SettingsModal, { type BackdropMode, type SettingsCategoryId } from "./components/SettingsModal";
 import StatsPanel from "./components/StatsPanel";
@@ -199,6 +200,37 @@ export default function App() {
   });
 
   const native = clipflow.isTauri();
+  const [miniMode, setMiniMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("subshots.miniMode") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleMiniMode = useCallback(
+    (next?: boolean) => {
+      setMiniMode((prev) => {
+        const target = typeof next === "boolean" ? next : !prev;
+        try {
+          localStorage.setItem("subshots.miniMode", target ? "1" : "0");
+        } catch {
+          /* ignore */
+        }
+        if (native) {
+          void clipflow.setMiniMode(target);
+        }
+        return target;
+      });
+    },
+    [native],
+  );
+  useEffect(() => {
+    if (native && miniMode) {
+      void clipflow.setMiniMode(true);
+    }
+    // Only apply saved mode once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [backdropMode, setBackdropMode] = useState<BackdropMode>(() => {
     try {
       const saved = localStorage.getItem("subshots.backdrop");
@@ -1435,7 +1467,8 @@ export default function App() {
 
       <div
         className={cn(
-          "relative z-20 shrink-0 border-b border-white/[0.08]",
+          "relative z-20 shrink-0",
+          !miniMode && "border-b border-white/[0.08]",
           backdropMode === "none" ? "bg-[#17191F]" : "bg-[#17191F]/80 backdrop-blur-md",
         )}
       >
@@ -1443,13 +1476,22 @@ export default function App() {
           armed={armed}
           native={native}
           version={APP_VERSION}
+          miniMode={miniMode}
+          onToggleMini={() => toggleMiniMode()}
           profiles={settings.profiles}
           activeProfileId={activeProfileId}
           busy={busy}
           onSelectProfile={(id) => void applyProfile(id)}
-          onManageProfiles={() => openSettingsTo("profiles")}
-          onOpenSettings={() => openSettingsTo("capture")}
+          onManageProfiles={() => {
+            if (miniMode) toggleMiniMode(false);
+            openSettingsTo("profiles");
+          }}
+          onOpenSettings={() => {
+            if (miniMode) toggleMiniMode(false);
+            openSettingsTo("capture");
+          }}
         />
+        {!miniMode && (
         <div className="grid gap-0 md:grid-cols-[minmax(0,1fr)_360px]">
             <BufferStatusCard
               stats={stats}
@@ -1497,24 +1539,23 @@ export default function App() {
                 onClick={() => void handleSave(replaySlice)}
                 disabled={!armed || busy}
                 className={cn(
-                  "group mt-2 w-full border border-fuchsia-400/40 bg-gradient-to-br from-fuchsia-500/25 to-cyan-400/15 px-3 py-2.5 text-left transition",
+                  "group mt-2 w-full border border-violet-400/50 bg-violet-500/20 px-3 py-2.5 text-left transition",
                   armed && !busy
-                    ? "hover:border-fuchsia-300/70 hover:from-fuchsia-500/35"
+                    ? "hover:border-violet-300/80 hover:bg-violet-500/30"
                     : "cursor-not-allowed opacity-45",
                 )}
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-[13px] font-semibold tracking-[0.2em] text-fuchsia-100">
-                    SAVE LAST {formatStop(replaySlice).toUpperCase()}
+                  <span className="flex items-center gap-2 font-mono text-[13px] font-semibold tracking-[0.18em] text-white">
+                    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 text-violet-300" fill="currentColor">
+                      <circle cx="12" cy="12" r="5" />
+                    </svg>
+                    SAVE {formatStop(replaySlice).toUpperCase()}
                   </span>
                   <kbd className="rounded border border-white/20 bg-black/50 px-2 py-0.5 font-mono text-[10px] tracking-[0.14em] text-slate-200">
                     {settings.hotkeySave}
                   </kbd>
                 </div>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
-                  Flushes the GPU-encoded ring buffer straight to MP4 — target under 50 ms,
-                  no re-encode, no stutter.
-                </p>
               </button>
 
               {/* Magnetic snap slider: 15s -> 10m */}
@@ -1588,8 +1629,34 @@ export default function App() {
 
             </section>
         </div>
+        )}
       </div>
 
+      {miniMode ? (
+        <MiniView
+          stats={stats}
+          settings={settings}
+          clips={clips}
+          replaySlice={replaySlice}
+          busy={busy}
+          onReplaySlice={selectReplaySlice}
+          onSave={(sec) => void handleSave(sec)}
+          onToggleArm={handleToggle}
+          onToggleMic={() =>
+            void patchSettings({ captureMicrophone: !settings.captureMicrophone })
+          }
+          onOpenFolder={() => void clipflow.openOutputFolder()}
+          onSelectClip={(clip) => {
+            toggleMiniMode(false);
+            setActiveClip(clip);
+          }}
+          onExpand={() => toggleMiniMode(false)}
+          onOpenHotkeys={() => {
+            toggleMiniMode(false);
+            openSettingsTo("workflow");
+          }}
+        />
+      ) : (
       <main
         ref={mainRef}
         className="relative z-10 flex-1 overflow-y-auto"
@@ -1913,6 +1980,7 @@ export default function App() {
 
         </div>
       </main>
+      )}
 
       {/* Redesigned Settings modal */}
       <SettingsModal

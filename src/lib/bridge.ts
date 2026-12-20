@@ -700,6 +700,10 @@ export const clipflow = {
     }
   },
 
+  async setMiniMode(mini: boolean): Promise<void> {
+    if (isTauri()) await invoke("set_mini_mode", { mini });
+  },
+
   async startDragging(): Promise<void> {
     if (isTauri()) await tauri().window?.getCurrentWindow().startDragging();
   },

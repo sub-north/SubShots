@@ -340,6 +340,7 @@ pub fn run() {
             commands::quit_app,
             commands::simulate_device_loss,
             commands::set_window_backdrop,
+            commands::set_mini_mode,
             commands::upload_temp_link,
         ], invoke)
         })

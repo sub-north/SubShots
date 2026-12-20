@@ -1521,6 +1521,39 @@ pub fn set_window_backdrop(app: AppHandle, mode: String) -> Result<(), String> {
     window.set_effects(effects).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub fn set_mini_mode(app: AppHandle, mini: bool) -> Result<(), String> {
+    use tauri::{LogicalSize, PhysicalPosition};
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not open".to_string())?;
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+    }
+    if mini {
+        let _ = window.set_min_size(Some(LogicalSize::new(320.0_f64, 420.0_f64)));
+        let _ = window.set_size(LogicalSize::new(360.0_f64, 540.0_f64));
+        if let Ok(Some(monitor)) = window.current_monitor() {
+            let work = monitor.work_area();
+            let scale = monitor.scale_factor();
+            let w_px = (360.0 * scale).round() as i32;
+            let h_px = (540.0 * scale).round() as i32;
+            let margin = (12.0 * scale).round() as i32;
+            let x = work.position.x + work.size.width as i32 - w_px - margin;
+            let y = work.position.y + work.size.height as i32 - h_px - margin;
+            let _ = window.set_position(PhysicalPosition::new(
+                x.max(work.position.x),
+                y.max(work.position.y),
+            ));
+        }
+    } else {
+        let _ = window.set_min_size(Some(LogicalSize::new(1040.0_f64, 680.0_f64)));
+        let _ = window.set_size(LogicalSize::new(1280.0_f64, 820.0_f64));
+        let _ = window.center();
+    }
+    Ok(())
+}
+
 /// Uploads a local clip to Litterbox (free, zero-account, up to 1 GB, auto-expiring)
 /// and returns the direct MP4 URL so users can bypass Discord's upload limit in 1 click.
 #[tauri::command]

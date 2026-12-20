@@ -8,6 +8,8 @@ interface Props {
   armed: boolean;
   native: boolean;
   version: string;
+  miniMode?: boolean;
+  onToggleMini?: () => void;
   profiles?: CaptureProfile[];
   activeProfileId?: string | null;
   busy?: boolean;
@@ -20,6 +22,8 @@ export default function TitleBar({
   armed,
   native,
   version,
+  miniMode = false,
+  onToggleMini,
   profiles = [],
   activeProfileId,
   busy,
@@ -56,29 +60,33 @@ export default function TitleBar({
         void clipflow.startDragging();
       }}
     >
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2">
         <img
           src={brandStamp}
           alt="Sub Shots"
-          className="h-7 w-7 object-contain drop-shadow-[0_0_12px_rgba(139,92,246,0.75)]"
+          className="h-6 w-6 object-contain drop-shadow-[0_0_12px_rgba(139,92,246,0.75)]"
         />
-        <span className="font-mono text-[12px] font-semibold tracking-[0.28em] text-violet-100">
-          SUB SHOTS
+        <span className="font-mono text-[11px] font-semibold tracking-[0.22em] text-violet-100">
+          {miniMode ? "SUB SHOTS" : "SUB SHOTS"}
         </span>
-        <span className="font-mono text-[10px] tracking-[0.14em] text-slate-600">
-          v{version}
-        </span>
-        <span
-          className={cn(
-            "border px-2 py-0.5 font-mono text-[9px] tracking-[0.16em]",
-            armed
-              ? "border-lime-400/40 bg-lime-400/10 text-lime-300"
-              : "border-white/10 bg-white/5 text-slate-500",
-          )}
-        >
-          {armed ? "● BUFFER LIVE" : "○ IDLE"}
-        </span>
-        {!native && (
+        {!miniMode && (
+          <>
+            <span className="font-mono text-[10px] tracking-[0.14em] text-slate-600">
+              v{version}
+            </span>
+            <span
+              className={cn(
+                "border px-2 py-0.5 font-mono text-[9px] tracking-[0.16em]",
+                armed
+                  ? "border-lime-400/40 bg-lime-400/10 text-lime-300"
+                  : "border-white/10 bg-white/5 text-slate-500",
+              )}
+            >
+              {armed ? "● BUFFER LIVE" : "○ IDLE"}
+            </span>
+          </>
+        )}
+        {!native && !miniMode && (
           <span className="border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 font-mono text-[9px] tracking-[0.16em] text-amber-200">
             WEB PREVIEW · SIMULATED ENGINE
           </span>
@@ -86,7 +94,7 @@ export default function TitleBar({
       </div>
 
       <div className="no-drag flex items-center gap-1">
-        {profiles.length > 0 && onSelectProfile && (
+        {!miniMode && profiles.length > 0 && onSelectProfile && (
           <div ref={menuRef} className="relative mr-1 hidden sm:block">
             <button
               type="button"
@@ -158,41 +166,62 @@ export default function TitleBar({
         {onOpenSettings && (
           <button
             onClick={onOpenSettings}
-            className="flex h-7 items-center gap-1.5 border border-white/10 bg-white/[0.04] px-2.5 font-mono text-[9px] tracking-[0.14em] text-slate-200 transition hover:border-violet-400/50 hover:bg-violet-500/15 hover:text-white"
+            className={cn(
+              "flex h-7 items-center gap-1.5 border border-white/10 bg-white/[0.04] font-mono text-[9px] tracking-[0.14em] text-slate-200 transition hover:border-violet-400/50 hover:bg-violet-500/15 hover:text-white",
+              miniMode ? "w-7 justify-center px-0" : "px-2.5",
+            )}
             title="Open Settings"
           >
             <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8">
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.66.08 1.21.5 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
-            <span>SETTINGS</span>
+            {!miniMode && <span>SETTINGS</span>}
+          </button>
+        )}
+        {onToggleMini && (
+          <button
+            onClick={onToggleMini}
+            className={cn(
+              "flex h-7 items-center gap-1.5 border border-violet-400/35 bg-violet-500/12 font-mono text-[9px] tracking-[0.14em] text-violet-200 transition hover:border-violet-300/70 hover:bg-violet-500/22",
+              miniMode ? "w-7 justify-center px-0" : "px-2.5",
+            )}
+            title={miniMode ? "Expand to full window" : "Switch to compact taskbar popup"}
+          >
+            {miniMode ? (
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.9">
+                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+              </svg>
+            ) : (
+              <>
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.9">
+                  <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" />
+                </svg>
+                <span>MINI</span>
+              </>
+            )}
           </button>
         )}
         <button
-          onClick={() => void clipflow.hideToTray()}
-          className="hidden h-7 items-center gap-1.5 border border-violet-400/35 bg-violet-500/10 px-2.5 font-mono text-[9px] tracking-[0.14em] text-violet-200 transition hover:border-violet-300/70 hover:bg-violet-500/20 sm:flex"
-          title="Disconnect UI — hide the window; the buffer keeps recording in the tray"
-        >
-          DISCONNECT UI
-        </button>
-        <button
           onClick={() => void clipflow.minimize()}
-          className="grid h-7 w-8 place-items-center text-slate-400 transition hover:bg-white/5 hover:text-slate-100"
+          className="grid h-7 w-7 place-items-center text-slate-400 transition hover:bg-white/5 hover:text-slate-100"
           title="Minimize"
         >
           —
         </button>
+        {!miniMode && (
+          <button
+            onClick={() => void clipflow.toggleMaximize()}
+            className="grid h-7 w-7 place-items-center text-slate-400 transition hover:bg-white/5 hover:text-slate-100"
+            title="Maximize"
+          >
+            ▢
+          </button>
+        )}
         <button
-          onClick={() => void clipflow.toggleMaximize()}
-          className="grid h-7 w-8 place-items-center text-slate-400 transition hover:bg-white/5 hover:text-slate-100"
-          title="Maximize"
-        >
-          ▢
-        </button>
-        <button
-          onClick={() => void clipflow.quit()}
-          className="grid h-7 w-8 place-items-center text-rose-400/80 transition hover:bg-rose-500/20 hover:text-rose-200"
-          title="Quit Sub Shots completely"
+          onClick={() => void clipflow.hideToTray()}
+          className="grid h-7 w-7 place-items-center text-rose-400/80 transition hover:bg-rose-500/20 hover:text-rose-200"
+          title="Hide to tray (keeps recording)"
         >
           ✕
         </button>
