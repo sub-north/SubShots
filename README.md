@@ -12,6 +12,12 @@
 
 ---
 
+## Interface
+
+<div align="center">
+  <img src="./docs/subshots-ui-mini.png" alt="Sub Shots Mini Mode" width="380" />
+</div>
+
 ## Performance
 
 ![Sub Shots vs ClipFlow vs Trophy Benchmarks](./docs/subshots-vs-trophy.png)
