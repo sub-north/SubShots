@@ -1,6 +1,76 @@
+import { memo, useEffect, useState } from "react";
+import { clipflow } from "../lib/bridge";
 import type { AppSettings, ClipMetadata, EngineStats } from "../lib/types";
 import { cn } from "../utils/cn";
 import { formatDuration } from "../lib/format";
+
+const miniThumbCache = new Map<string, string>();
+
+const MiniClipTile = memo(function MiniClipTile({
+  clip,
+  onSelect,
+}: {
+  clip: ClipMetadata;
+  onSelect: (clip: ClipMetadata) => void;
+}) {
+  const [thumb, setThumb] = useState<string | null>(
+    () => clip.thumbnail ?? miniThumbCache.get(clip.path) ?? null,
+  );
+
+  useEffect(() => {
+    if (clip.thumbnail) {
+      setThumb(clip.thumbnail);
+      return;
+    }
+    const cached = miniThumbCache.get(clip.path);
+    if (cached) {
+      setThumb(cached);
+      return;
+    }
+    let alive = true;
+    void clipflow
+      .getClipThumbnail(clip.path, 1)
+      .then((t) => {
+        if (!alive || !t) return;
+        miniThumbCache.set(clip.path, t);
+        setThumb(t);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [clip.path, clip.thumbnail]);
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(clip)}
+      title={clip.title || clip.file_name}
+      className="group overflow-hidden border border-white/[0.06] bg-black/30 text-left transition hover:border-violet-400/50"
+    >
+      <div className="relative aspect-video w-full overflow-hidden bg-[#14161B]">
+        {thumb ? (
+          <img
+            src={thumb}
+            alt={clip.title || clip.file_name}
+            loading="lazy"
+            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+          />
+        ) : (
+          <div className="grid h-full w-full place-items-center font-mono text-[8px] text-slate-600">
+            ·
+          </div>
+        )}
+        <span className="absolute bottom-1 right-1 bg-black/75 px-1 py-0.5 font-mono text-[8px] leading-none text-slate-100">
+          {formatDuration(clip.duration_seconds)}
+        </span>
+      </div>
+      <div className="truncate px-1.5 py-1 font-mono text-[9.5px] text-slate-300 group-hover:text-white">
+        {clip.title || clip.file_name}
+      </div>
+    </button>
+  );
+});
 
 const REPLAY_STOPS = [15, 30, 60, 120, 180, 360, 480, 600] as const;
 type ReplayStop = (typeof REPLAY_STOPS)[number];
@@ -40,6 +110,8 @@ export default function MiniView({
   onExpand,
   onOpenHotkeys,
 }: Props) {
+  const [query, setQuery] = useState("");
+  const [favsOnly, setFavsOnly] = useState(false);
   const armed = stats.state === "buffering" || stats.state === "flushing";
   const pct =
     settings.bufferSeconds > 0
@@ -49,6 +121,13 @@ export default function MiniView({
   const circ = 2 * Math.PI * r;
   const dash = circ * (1 - pct);
   const stopIdx = Math.max(0, REPLAY_STOPS.indexOf(replaySlice as (typeof REPLAY_STOPS)[number]));
+  const needle = query.trim().toLowerCase();
+  const visibleClips = clips.filter((c) => {
+    if (favsOnly && !c.favorite) return false;
+    if (!needle) return true;
+    const hay = `${c.title || ""} ${c.file_name} ${c.game || ""}`.toLowerCase();
+    return hay.includes(needle);
+  });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-3 pb-3 pt-1">
@@ -234,43 +313,61 @@ export default function MiniView({
 
       {/* Compact clip list (Sub MCP Manager row style) */}
       <div className="flex min-h-0 flex-1 flex-col border border-white/[0.08] bg-[#212227]/90">
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-2.5 py-1.5">
-          <span className="font-mono text-[9px] font-semibold tracking-[0.16em] text-slate-400">
-            CLIPS · {clips.length}
+        <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-2.5 py-1.5">
+          <span className="shrink-0 font-mono text-[9px] font-semibold tracking-[0.14em] text-slate-400">
+            CLIPS · {visibleClips.length}
           </span>
+          <div className="flex min-w-0 flex-1 items-center gap-1">
+            <div className="relative min-w-0 flex-1">
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter…"
+                className="w-full border border-white/10 bg-black/35 px-1.5 py-0.5 pr-4 font-mono text-[9.5px] text-slate-200 outline-none placeholder:text-slate-600 focus:border-violet-400/50"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  title="Clear filter"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 font-mono text-[9px] text-slate-500 hover:text-slate-200"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setFavsOnly((v) => !v)}
+              title="Favorites only"
+              className={cn(
+                "grid h-5 w-5 shrink-0 place-items-center border text-[10px] transition",
+                favsOnly
+                  ? "border-amber-400/50 bg-amber-400/15 text-amber-200"
+                  : "border-white/10 bg-black/25 text-slate-500 hover:border-white/25 hover:text-slate-200",
+              )}
+            >
+              ★
+            </button>
+          </div>
           <button
             type="button"
             onClick={onExpand}
-            className="font-mono text-[9px] tracking-[0.12em] text-violet-300 transition hover:text-violet-100"
+            className="shrink-0 font-mono text-[9px] tracking-[0.12em] text-violet-300 transition hover:text-violet-100"
           >
             FULL ↗
           </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-1.5">
-          {clips.length === 0 ? (
+          {visibleClips.length === 0 ? (
             <div className="py-6 text-center font-mono text-[10px] text-slate-500">
-              No clips yet
+              {clips.length === 0 ? "No clips yet" : "No matches"}
             </div>
           ) : (
-            <div className="space-y-1">
-              {clips.slice(0, 20).map((clip) => (
-                <button
-                  key={clip.path}
-                  type="button"
-                  onClick={() => onSelectClip(clip)}
-                  className="flex w-full items-center justify-between gap-2 border border-transparent bg-black/20 px-2.5 py-1.5 text-left transition hover:border-violet-400/40 hover:bg-violet-500/10"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet-400/80" />
-                    <span className="truncate font-mono text-[10.5px] text-slate-200">
-                      {clip.title || clip.file_name}
-                    </span>
-                  </div>
-                  <span className="shrink-0 font-mono text-[9px] text-slate-400">
-                    {formatDuration(clip.duration_seconds)}
-                  </span>
-                </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              {visibleClips.slice(0, 24).map((clip) => (
+                <MiniClipTile key={clip.path} clip={clip} onSelect={onSelectClip} />
               ))}
             </div>
           )}
