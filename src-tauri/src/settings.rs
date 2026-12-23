@@ -110,6 +110,12 @@ pub struct Settings {
     /// Free physical RAM (GiB) below which ECO kicks in.
     #[serde(default = "default_4")]
     pub eco_ram_free_gbs: u32,
+    /// Maximum seconds to wait for a background 24h link upload before aborting.
+    #[serde(default = "default_600")]
+    pub share_upload_timeout_secs: u32,
+    /// Litterbox link lifetime: "1h" | "12h" | "24h" | "72h".
+    #[serde(default = "default_share_expiry")]
+    pub share_expiry: String,
 }
 
 fn default_30() -> u32 {
@@ -118,6 +124,14 @@ fn default_30() -> u32 {
 
 fn default_4() -> u32 {
     4
+}
+
+fn default_600() -> u32 {
+    600
+}
+
+fn default_share_expiry() -> String {
+    "24h".into()
 }
 
 fn default_100() -> u32 {
@@ -172,6 +186,8 @@ impl Default for Settings {
             adaptive_eco: false,
             eco_battery_threshold_pct: 30,
             eco_ram_free_gbs: 4,
+            share_upload_timeout_secs: 600,
+            share_expiry: "24h".into(),
         }
     }
 }

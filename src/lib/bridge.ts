@@ -20,6 +20,7 @@ import type {
   PowerState,
   ProfileMapEntry,
   SaveSession,
+  ShareUploadJob,
   SplitResult,
   TrimResult,
   UpdateStatus,
@@ -181,6 +182,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   adaptiveEco: false,
   ecoBatteryThresholdPct: 30,
   ecoRamFreeGbs: 4,
+  shareUploadTimeoutSecs: 600,
+  shareExpiry: "24h",
 };
 
 let browserSettings: AppSettings = { ...DEFAULT_SETTINGS };
@@ -319,6 +322,21 @@ export const clipflow = {
       snapped_start_seconds: startTime,
     };
   },
+
+  async startShareUpload(
+    path: string,
+    startTime?: number,
+    endTime?: number,
+  ): Promise<string> {
+    if (!isTauri()) throw new Error("Share requires desktop app");
+    return invoke<string>("start_share_upload", {
+      path,
+      startTime: startTime ?? null,
+      endTime: endTime ?? null,
+    });
+  },
+  onShareUpload: (handler: Handler<ShareUploadJob>) =>
+    listen<ShareUploadJob>("clipflow://share-upload", handler),
 
   async deleteClip(path: string): Promise<void> {
     if (isTauri()) {

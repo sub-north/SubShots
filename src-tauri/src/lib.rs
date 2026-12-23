@@ -342,6 +342,7 @@ pub fn run() {
             commands::set_window_backdrop,
             commands::set_mini_mode,
             commands::upload_temp_link,
+            commands::start_share_upload,
         ], invoke)
         })
         .build(context)

@@ -29,6 +29,7 @@ import type {
   PowerState,
   ProfileMapEntry,
   SaveSession,
+  ShareUploadJob,
   UpdateProgress,
   UpdateStatus,
 } from "./lib/types";
@@ -160,6 +161,8 @@ export default function App() {
   const [activeClip, setActiveClip] = useState<ClipMetadata | null>(previous?.activeClip ?? null);
   const [activeFlushMs, setActiveFlushMs] = useState<number | undefined>(previous?.activeFlushMs);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [shareJobs, setShareJobs] = useState<ShareUploadJob[]>([]);
+  const shareNotified = useRef(new Set<string>());
   const [{ saves: sessionSaves, bytes: sessionBytes, flushHistory }, setSaveSession] =
     useState<SaveSession>({ saves: 0, bytes: 0, flushHistory: [] });
   // Restore the last gallery view (filter / sort / compact) from localStorage.
@@ -329,6 +332,7 @@ export default function App() {
       // thumbnails are decoded lazily per visible card (see GalleryGrid).
       const list = await clipflow.getClips(false);
       setClips(list);
+      return list;
       // A file operation can finish after the previous window disappeared.
       // Reconcile the restored editor with the first successful library scan.
       const path = restoredClipPath.current;
@@ -339,6 +343,7 @@ export default function App() {
       }
     } catch (e) {
       pushToast("err", "Could not read clips folder", String(e));
+      return [];
     } finally {
       setLoadingClips(false);
     }
@@ -512,12 +517,33 @@ export default function App() {
         clipflow.onHotkey((accel) => pushToast("info", `${accel} triggered`)),
       ),
     );
+    attach(
+      Promise.resolve(
+        clipflow.onShareUpload((job) => {
+          setShareJobs((prev) =>
+            [job, ...prev.filter((j) => j.jobId !== job.jobId)].slice(0, 3),
+          );
+          if (job.clipsChanged) void refreshClips();
+          const key = `${job.jobId}:${job.stage}`;
+          if (job.stage === "done" && job.url && !shareNotified.current.has(key)) {
+            shareNotified.current.add(key);
+            const url = job.url;
+            void Promise.resolve(navigator.clipboard?.writeText(url))
+              .then(() => pushToast("ok", "Link ready & copied", url))
+              .catch(() => pushToast("ok", "Link ready — click COPY", url));
+          } else if (job.stage === "error" && !shareNotified.current.has(key)) {
+            shareNotified.current.add(key);
+            pushToast("err", "Share upload failed", job.error ?? job.fileName);
+          }
+        }),
+      ),
+    );
 
     return () => {
       disposed = true;
       offs.forEach((off) => off());
     };
-  }, [pushToast]);
+  }, [pushToast, refreshClips]);
 
   // ------------------------------------------------------------- actions
   const handleSave = useCallback(
@@ -1044,13 +1070,15 @@ export default function App() {
       setBusy(true);
       try {
         const result = await clipflow.trimClip(activeClip.path, start, end, false);
+        const list = await refreshClips();
+        const saved = list.find((c) => c.path === result.path);
+        setActiveClip(saved ?? null);
+        setActiveFlushMs(undefined);
         pushToast(
           "ok",
-          `Trimmed in ${result.elapsed_ms.toFixed(0)} ms`,
-          `${result.file_name} · ${formatDuration(result.duration_seconds)} · stream copy`,
+          "Trimmed copy saved & opened",
+          `${result.file_name} · ${formatDuration(result.duration_seconds)} · ${result.elapsed_ms.toFixed(0)} ms`,
         );
-        setActiveClip(null);
-        await refreshClips();
       } catch (e) {
         pushToast("err", "Trim failed", String(e));
       } finally {
@@ -1058,6 +1086,25 @@ export default function App() {
       }
     },
     [activeClip, pushToast, refreshClips],
+  );
+
+  const saveAndShare = useCallback(
+    (startTime?: number, endTime?: number) => {
+      if (!activeClip) return;
+      const source = activeClip;
+      void clipflow
+        .startShareUpload(source.path, startTime, endTime)
+        .then(() => {
+          setActiveClip(null);
+          pushToast(
+            "info",
+            "Sharing in background",
+            startTime !== undefined ? "Trimming then uploading — you can keep clipping." : "Uploading — you can keep clipping.",
+          );
+        })
+        .catch((e) => pushToast("err", "Could not start share", String(e)));
+    },
+    [activeClip, pushToast],
   );
 
   const renameClip = useCallback(
@@ -2032,8 +2079,63 @@ export default function App() {
         statsSlot={<StatsPanel clips={clips} />}
       />
 
-      {/* Toasts */}
+      {/* Background share jobs + Toasts */}
       <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-80 flex-col gap-2">
+        {shareJobs.map((job) => {
+          const terminal = job.stage === "done" || job.stage === "error";
+          return (
+            <div
+              key={job.jobId}
+              className="pointer-events-auto border border-violet-400/35 bg-[#14161f]/95 p-3 font-mono text-[10px] text-slate-200 shadow-xl"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-semibold text-violet-200">{job.fileName}</span>
+                {terminal && (
+                  <button
+                    type="button"
+                    onClick={() => setShareJobs((prev) => prev.filter((j) => j.jobId !== job.jobId))}
+                    className="shrink-0 px-1 text-slate-400 hover:text-white"
+                    aria-label="Dismiss upload"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              {job.stage === "trimming" && <div className="mt-1 text-violet-300">Trimming in background…</div>}
+              {job.stage === "uploading" && (
+                <>
+                  <div className="mt-1 flex justify-between text-violet-300">
+                    <span>Uploading in background</span>
+                    <span>{job.percent}%</span>
+                  </div>
+                  <div className="mt-1.5 h-1 w-full bg-white/10">
+                    <div className="h-full bg-violet-400" style={{ width: `${Math.max(2, job.percent)}%` }} />
+                  </div>
+                </>
+              )}
+              {job.stage === "done" && job.url && (
+                <div className="mt-2 flex gap-1.5">
+                  <input
+                    readOnly
+                    value={job.url}
+                    onFocus={(e) => e.currentTarget.select()}
+                    className="min-w-0 flex-1 border border-white/10 bg-black/40 px-2 py-1 text-slate-100 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void navigator.clipboard?.writeText(job.url!)}
+                    className="shrink-0 border border-violet-400/50 bg-violet-500/25 px-2 py-1 text-violet-100 hover:bg-violet-500/35"
+                  >
+                    COPY
+                  </button>
+                </div>
+              )}
+              {job.stage === "error" && (
+                <div className="mt-1 break-words text-rose-300">{job.error ?? "Upload failed"}</div>
+              )}
+            </div>
+          );
+        })}
         {toasts.map((t) => (
           <div
             key={t.id}
@@ -2071,6 +2173,7 @@ export default function App() {
             setActiveClip(null);
           }}
           onSaveTrimmed={saveTrimmed}
+          onSaveAndShare={saveAndShare}
           onToggleFavorite={() => toggleFavorite(activeClip)}
           onUpdateTags={(tags) => updateTags(activeClip, tags)}
         />

@@ -823,6 +823,43 @@ export default function SettingsModal({
                     ))}
                   </div>
                 </Row>
+
+                <Row
+                  label="Share link expiry"
+                  hint="How long uploaded SAVE & SHARE links stay live on Litterbox."
+                >
+                  <div className="flex gap-1.5">
+                    {["1h", "12h", "24h", "72h"].map((exp) => (
+                      <button
+                        key={exp}
+                        onClick={() => onChange({ shareExpiry: exp })}
+                        className={cn(
+                          "border px-2.5 py-1 font-mono text-[11px] transition",
+                          settings.shareExpiry === exp
+                            ? "border-violet-300/60 bg-violet-500/25 text-violet-100"
+                            : "border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200",
+                        )}
+                      >
+                        {exp}
+                      </button>
+                    ))}
+                  </div>
+                </Row>
+
+                <Row
+                  label={`Upload timeout — ${settings.shareUploadTimeoutSecs}s`}
+                  hint="Maximum time a background upload runs before aborting."
+                >
+                  <input
+                    type="range"
+                    min={60}
+                    max={1800}
+                    step={30}
+                    value={settings.shareUploadTimeoutSecs}
+                    onChange={(e) => onChange({ shareUploadTimeoutSecs: Number(e.target.value) })}
+                    className="w-36 accent-violet-400"
+                  />
+                </Row>
               </div>
             )}
 

@@ -194,6 +194,10 @@ export interface AppSettings {
    * shrinks the rolling buffer live and caps the fps. Invisible when off.
    */
   adaptiveEco: boolean;
+  /** Max seconds a background link upload may run before curl times out. */
+  shareUploadTimeoutSecs: number;
+  /** Link lifetime: "1h" | "12h" | "24h" | "72h". */
+  shareExpiry: string;
   /** Battery % at or below which ECO kicks in while on battery. */
   ecoBatteryThresholdPct: number;
   /** Free physical RAM (GiB) below which ECO kicks in. */
@@ -245,6 +249,17 @@ export interface UpdateStatus {
   progress: UpdateProgress | null;
   message: string | null;
   failed: boolean;
+}
+
+export interface ShareUploadJob {
+  jobId: string;
+  sourcePath: string;
+  fileName: string;
+  stage: "trimming" | "uploading" | "done" | "error" | string;
+  percent: number;
+  url: string | null;
+  error: string | null;
+  clipsChanged: boolean;
 }
 
 export const VENDOR_LABEL: Record<EncoderVendor, string> = {

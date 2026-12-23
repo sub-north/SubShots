@@ -957,6 +957,8 @@ pub struct SettingsPatch {
     pub adaptive_eco: Option<bool>,
     pub eco_battery_threshold_pct: Option<u32>,
     pub eco_ram_free_gbs: Option<u32>,
+    pub share_upload_timeout_secs: Option<u32>,
+    pub share_expiry: Option<String>,
 }
 
 #[tauri::command]
@@ -1138,6 +1140,15 @@ pub fn update_settings(
     }
     if let Some(v) = patch.eco_ram_free_gbs {
         s.eco_ram_free_gbs = v.clamp(1, 32);
+    }
+    if let Some(v) = patch.share_upload_timeout_secs {
+        s.share_upload_timeout_secs = v.clamp(30, 3600);
+    }
+    if let Some(v) = patch.share_expiry {
+        if !matches!(v.as_str(), "1h" | "12h" | "24h" | "72h") {
+            return Err(format!("invalid share expiry '{v}'"));
+        }
+        s.share_expiry = v;
     }
     s.save()?;
     let updated = s.clone();
@@ -1565,6 +1576,203 @@ pub fn set_mini_mode(app: AppHandle, mini: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub const EVT_SHARE_UPLOAD: &str = "clipflow://share-upload";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareUploadProgress {
+    pub job_id: String,
+    pub source_path: String,
+    pub file_name: String,
+    pub stage: String,
+    pub percent: u8,
+    pub url: Option<String>,
+    pub error: Option<String>,
+    pub clips_changed: bool,
+}
+
+fn emit_share(app: &AppHandle, payload: ShareUploadProgress) {
+    let _ = app.emit(EVT_SHARE_UPLOAD, payload);
+}
+
+fn curl_bar_percent(segment: &str) -> Option<u8> {
+    let s = segment.trim_matches(['\r', '\n']);
+    if s.is_empty() || !s.chars().all(|c| c == '#' || c == ' ') {
+        return None;
+    }
+    let total = s.chars().count();
+    let done = s.chars().filter(|c| *c == '#').count();
+    Some(((done * 100) / total) as u8)
+}
+
+fn run_litterbox_upload(
+    canonical: &Path,
+    expiry: &str,
+    timeout_secs: u32,
+    mut on_percent: impl FnMut(u8),
+) -> Result<String, String> {
+    use std::io::Read;
+
+    let raw_path = canonical.to_string_lossy();
+    let clean_path = raw_path.strip_prefix(r"\\?\").unwrap_or(&raw_path);
+    let curl = std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("System32").join("curl.exe"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("curl.exe"));
+    let mut cmd = std::process::Command::new(curl);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let file_arg = format!("fileToUpload=@{clean_path}");
+    let mut child = cmd
+        .args([
+            "--fail",
+            "--progress-bar",
+            "--max-time",
+            &timeout_secs.max(30).to_string(),
+            "-F",
+            "reqtype=fileupload",
+            "-F",
+            &format!("time={expiry}"),
+            "-F",
+            &file_arg,
+            "https://litterbox.catbox.moe/resources/internals/api.php",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("upload failed to start: {e}"))?;
+
+    let mut stderr_tail = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let mut chunk = [0u8; 2048];
+        let mut last_pct = None;
+        while let Ok(n) = stderr.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            stderr_tail.push_str(&String::from_utf8_lossy(&chunk[..n]));
+            while let Some(idx) = stderr_tail.find(['\r', '\n']) {
+                let segment: String = stderr_tail.drain(..=idx).collect();
+                if let Some(pct) = curl_bar_percent(&segment.trim_end_matches(['\r', '\n'])) {
+                    if last_pct != Some(pct) {
+                        last_pct = Some(pct);
+                        on_percent(pct);
+                    }
+                }
+            }
+            if stderr_tail.len() > 8192 {
+                let keep = stderr_tail.split(['\r', '\n']).next_back().unwrap_or("").to_string();
+                stderr_tail = keep;
+            }
+        }
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("upload wait failed: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let tail_err = stderr_tail.trim();
+        return Err(if !err.is_empty() {
+            err
+        } else if !tail_err.is_empty() {
+            tail_err.to_string()
+        } else {
+            "upload failed — check connection".to_string()
+        });
+    }
+    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !url.starts_with("https://") {
+        return Err(format!("unexpected response: {url}"));
+    }
+    Ok(url)
+}
+
+fn valid_share_expiry(value: &str) -> Result<String, String> {
+    match value {
+        "1h" | "12h" | "24h" | "72h" => Ok(value.to_string()),
+        other => Err(format!("invalid expiry '{other}' (expected 1h, 12h, 24h, or 72h)")),
+    }
+}
+
+/// Starts trim (if a range is given) + Litterbox upload off the UI thread and
+/// returns immediately. Progress, completion and errors arrive on EVT_SHARE_UPLOAD.
+#[tauri::command]
+pub fn start_share_upload(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    path: String,
+    start_time: Option<f32>,
+    end_time: Option<f32>,
+    expiry: Option<String>,
+) -> Result<String, String> {
+    static NEXT_UPLOAD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let root = state.output_dir();
+    let target = PathBuf::from(&path);
+    let canonical = library_preview_file(&root, &target)?;
+    let settings = state.settings.read();
+    let timeout_secs = settings.share_upload_timeout_secs;
+    let expiry = valid_share_expiry(expiry.as_deref().unwrap_or(&settings.share_expiry))?;
+    drop(settings);
+
+    let source_path = canonical.to_string_lossy().to_string();
+    let file_name = canonical
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "clip.mp4".into());
+    let job_id = format!(
+        "upload-{}",
+        NEXT_UPLOAD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let job_for_thread = job_id.clone();
+    let range = match (start_time, end_time) {
+        (Some(s), Some(e)) if e > s + 0.01 => Some((s.max(0.0), e)),
+        _ => None,
+    };
+
+    std::thread::spawn(move || {
+        let make_payload = |stage: &str, percent: u8, url: Option<String>, error: Option<String>, clips_changed: bool| {
+            ShareUploadProgress {
+                job_id: job_for_thread.clone(),
+                source_path: source_path.clone(),
+                file_name: file_name.clone(),
+                stage: stage.to_string(),
+                percent,
+                url,
+                error,
+                clips_changed,
+            }
+        };
+        let mut upload_path = target.clone();
+        if let Some((s, e)) = range {
+            emit_share(&app, make_payload("trimming", 0, None, None, false));
+            let dest = library::suggested_trim_path(&target);
+            match library::trim_stream_copy(&target, &dest, s, e) {
+                Ok(res) => upload_path = PathBuf::from(res.path),
+                Err(err) => {
+                    emit_share(&app, make_payload("error", 0, None, Some(err.to_string()), false));
+                    return;
+                }
+            }
+        }
+        emit_share(&app, make_payload("uploading", 0, None, None, range.is_some()));
+        let mut last_pct = 0u8;
+        let result = run_litterbox_upload(&upload_path, &expiry, timeout_secs, |pct| {
+            last_pct = pct;
+            emit_share(&app, make_payload("uploading", pct, None, None, false));
+        });
+        match result {
+            Ok(url) => emit_share(&app, make_payload("done", last_pct.max(100), Some(url), None, false)),
+            Err(err) => emit_share(&app, make_payload("error", last_pct, None, Some(err), false)),
+        }
+    });
+
+    Ok(job_id)
+}
+
 /// Uploads a local clip to Litterbox (free, zero-account, up to 1 GB, auto-expiring)
 /// and returns the direct MP4 URL so users can bypass Discord's upload limit in 1 click.
 #[tauri::command]
@@ -1574,60 +1782,18 @@ pub async fn upload_temp_link(
     expiry: Option<String>,
 ) -> Result<String, String> {
     let root = state.output_dir();
-    let expiry = match expiry.as_deref().unwrap_or("24h") {
-        "1h" => "1h",
-        "12h" => "12h",
-        "24h" => "24h",
-        "72h" => "72h",
-        other => return Err(format!("invalid expiry '{other}' (expected 1h, 12h, 24h, or 72h)")),
-    }
-    .to_string();
+    let (timeout_secs, expiry) = {
+        let settings = state.settings.read();
+        (
+            settings.share_upload_timeout_secs,
+            valid_share_expiry(expiry.as_deref().unwrap_or(&settings.share_expiry))?,
+        )
+    };
     let target = PathBuf::from(&path);
 
     tauri::async_runtime::spawn_blocking(move || {
         let canonical = library_preview_file(&root, &target)?;
-        let raw_path = canonical.to_string_lossy();
-        let clean_path = raw_path.strip_prefix(r"\\?\").unwrap_or(&raw_path);
-        let curl = std::env::var_os("SystemRoot")
-            .map(|r| PathBuf::from(r).join("System32").join("curl.exe"))
-            .filter(|p| p.exists())
-            .unwrap_or_else(|| PathBuf::from("curl.exe"));
-        let mut cmd = std::process::Command::new(curl);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
-        let file_arg = format!("fileToUpload=@{clean_path}");
-        let output = cmd
-            .args([
-                "-sS",
-                "--fail",
-                "--max-time",
-                "180",
-                "-F",
-                "reqtype=fileupload",
-                "-F",
-                &format!("time={expiry}"),
-                "-F",
-                &file_arg,
-                "https://litterbox.catbox.moe/resources/internals/api.php",
-            ])
-            .output()
-            .map_err(|e| format!("upload failed to start: {e}"))?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(if err.is_empty() {
-                "upload failed — check connection".to_string()
-            } else {
-                err
-            });
-        }
-        let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !url.starts_with("https://") {
-            return Err(format!("unexpected response: {url}"));
-        }
-        Ok(url)
+        run_litterbox_upload(&canonical, &expiry, timeout_secs, |_| {})
     })
     .await
     .map_err(|e| format!("upload task panicked: {e}"))?
@@ -1707,6 +1873,13 @@ mod tests {
         // At/after the end -> pushed to duration - 0.2 s so part B is non-empty.
         assert_eq!(split_at_seconds(10.0, 9.9).unwrap(), 9.8);
         assert_eq!(split_at_seconds(10.0, 999.0).unwrap(), 9.8);
+    }
+
+    #[test]
+    fn parses_curl_progress_bar_lines() {
+        assert_eq!(super::curl_bar_percent("\r#####     "), Some(50));
+        assert_eq!(super::curl_bar_percent("##########"), Some(100));
+        assert_eq!(super::curl_bar_percent("curl: (28) timed out"), None);
     }
 
     #[test]

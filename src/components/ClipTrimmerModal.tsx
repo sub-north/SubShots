@@ -18,6 +18,8 @@ interface Props {
   busy?: boolean;
   /** Trim + save. Resolves once the backend stream-copy finishes. */
   onSaveTrimmed: (start: number, end: number) => Promise<void> | void;
+  /** Starts a background trim (if needed) + link upload and closes the editor. */
+  onSaveAndShare: (startTime?: number, endTime?: number) => void;
   onCopy: () => Promise<void> | void;
   onReveal: () => Promise<void> | void;
   onOpenExternal: () => Promise<void> | void;
@@ -57,6 +59,7 @@ export default function ClipTrimmerModal({
   flushMs,
   busy,
   onSaveTrimmed,
+  onSaveAndShare,
   onCopy,
   onReveal,
   onOpenExternal,
@@ -83,7 +86,6 @@ export default function ClipTrimmerModal({
   const [muted, setMuted] = useState(previous?.muted ?? false);
   const [volume, setVolume] = useState(1);
   const [volOpen, setVolOpen] = useState(false);
-  const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const statusTimerRef = useRef<number | null>(null);
@@ -740,37 +742,6 @@ export default function ClipTrimmerModal({
           </div>
         </div>
 
-        {/* Share link result popup bar */}
-        {shareUrl && (
-          <div className="mx-4 mt-2 flex items-center justify-between gap-2 border border-violet-400/50 bg-violet-500/12 px-3 py-2 font-mono text-[10px]">
-            <span className="shrink-0 text-violet-300">LINK (24H)</span>
-            <input
-              readOnly
-              value={shareUrl}
-              onFocus={(e) => e.currentTarget.select()}
-              className="min-w-0 flex-1 border border-white/10 bg-black/40 px-2 py-1 text-slate-100 outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(shareUrl);
-                setStatus("Link copied!");
-                window.setTimeout(() => setStatus(null), 2000);
-              }}
-              className="shrink-0 border border-violet-400/50 bg-violet-500/25 px-2.5 py-1 text-violet-100 hover:bg-violet-500/35"
-            >
-              COPY
-            </button>
-            <button
-              type="button"
-              onClick={() => setShareUrl(null)}
-              className="shrink-0 px-1 text-slate-400 hover:text-white"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
         {/* Actions: Red Delete (left) · Utility icons (middle) · Purple SAVE & SAVE & SHARE (right) */}
         <div className="mt-2 flex items-center justify-between gap-3 border-t border-white/[0.08] bg-[#14161B]/90 px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
@@ -943,64 +914,18 @@ export default function ClipTrimmerModal({
             <button
               onClick={() => run("Saving trimmed…", () => onSaveTrimmed(start, end))}
               disabled={busy || selectionSeconds < 0.2}
-              title="Save trimmed copy"
+              title="Save trimmed copy into the library and open it here"
               className="no-drag flex h-9 items-center gap-1.5 border border-violet-400/50 bg-violet-500/20 px-3 font-mono text-[10px] font-semibold tracking-[0.14em] text-violet-100 transition hover:border-violet-300 hover:bg-violet-500/30 disabled:opacity-35"
             >
               SAVE
             </button>
             <button
               onClick={() => {
-                const inv =
-                  (window as unknown as {
-                    __TAURI__?: {
-                      core?: { invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
-                    };
-                    __TAURI_INTERNALS__?: {
-                      invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-                    };
-                  }).__TAURI__?.core?.invoke ??
-                  (window as unknown as {
-                    __TAURI_INTERNALS__?: {
-                      invoke?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
-                    };
-                  }).__TAURI_INTERNALS__?.invoke;
-                if (!inv) {
-                  setStatusTemp("Share requires desktop app");
-                  return;
-                }
-                void (async () => {
-                  setWorking(true);
-                  try {
-                    const isTrimmed = start > 0.05 || end < duration - 0.05;
-                    let uploadPath = clip.path;
-                    if (isTrimmed) {
-                      setStatus("Trimming selection…");
-                      const res = await inv<{ path: string }>("trim_clip", {
-                        sourcePath: clip.path,
-                        startTime: start,
-                        endTime: end,
-                        overwrite: false,
-                      });
-                      uploadPath = res.path;
-                    }
-                    setStatus("Uploading 24h link…");
-                    const url = await inv<string>("upload_temp_link", {
-                      path: uploadPath,
-                      expiry: "24h",
-                    });
-                    setShareUrl(url);
-                    await navigator.clipboard?.writeText(url).catch(() => undefined);
-                    setStatusTemp("Link ready & copied!", 4500);
-                  } catch (e) {
-                    const msg = e instanceof Error ? e.message : String(e);
-                    setStatusTemp(msg || "Upload failed", 6000);
-                  } finally {
-                    setWorking(false);
-                  }
-                })();
+                const isTrimmed = start > 0.05 || end < duration - 0.05;
+                onSaveAndShare(isTrimmed ? start : undefined, isTrimmed ? end : undefined);
               }}
               disabled={isBusy || selectionSeconds < 0.2}
-              title="Trim (if selected), upload 24h link (up to 1 GB) & copy URL"
+              title="Trim (if selected) and upload in the background — closes editor and copies link when ready"
               className="no-drag flex h-9 items-center gap-1.5 border border-violet-400/70 bg-violet-600/35 px-3 font-mono text-[10px] font-semibold tracking-[0.14em] text-white transition hover:border-violet-300 hover:bg-violet-500/45 disabled:opacity-35"
             >
               <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.9">
